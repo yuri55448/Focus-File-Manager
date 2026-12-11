@@ -13,29 +13,54 @@ An Obsidian file-management plugin that keeps "what you need right now" at hand,
 - **Image editor**: crop, adjust, filters, annotations, stitching, background removal, GIF and more.
 - **Tab bar, keyboard operation, Vim-style keys, right-click menu management**.
 
+
 <div style="
   display: grid;
   grid-template-columns: 1.65fr 1fr;
   gap: 8px;
-  height: 1000px;
+  width: 100%;
+  max-width: 100%;
+  height: 600px;
 ">
 
   <!-- 左側主圖 -->
-  <div style="height: 100%; overflow: hidden;">
-    <img src="attachments/Pasted%20image%2020261211115712.png"
-         style="width:100%; height:100%; object-fit:cover; border-radius:8px;">
+  <div style="
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  ">
+    <img
+      src="attachments/Pasted%20image%2020261211115712.png"
+      style="
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        border-radius: 8px;
+      "
+    >
   </div>
 
   <!-- 右側小圖 -->
   <div style="
-    display:grid;
-    grid-template-rows:repeat(3, 1fr);
-    gap:8px;
-    min-height:0;
+    display: grid;
+    grid-template-rows: repeat(3, 1fr);
+    gap: 8px;
+    min-width: 0;
+    min-height: 0;
   ">
-    <img src="attachments/SnowAir_2026-12-11_12-03-02.png" style="width:100%;height:100%;object-fit:cover;border-radius:8px;">
-    <img src="attachments/SnowAir_2026-12-11_12-03-05.png" style="width:100%;height:100%;object-fit:cover;border-radius:8px;">
-    <img src="attachments/SnowAir_2026-12-11_12-03-11.png" style="width:100%;height:100%;object-fit:cover;border-radius:8px;">
+    <img
+      src="attachments/SnowAir_2026-12-11_12-03-02.png"
+      style="width:100%;height:100%;object-fit:cover;border-radius:8px;"
+    >
+    <img
+      src="attachments/SnowAir_2026-12-11_12-03-05.png"
+      style="width:100%;height:100%;object-fit:cover;border-radius:8px;"
+    >
+    <img
+      src="attachments/SnowAir_2026-12-11_12-03-11.png"
+      style="width:100%;height:100%;object-fit:cover;border-radius:8px;"
+    >
   </div>
 
 </div>
