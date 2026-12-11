@@ -40,7 +40,7 @@ An Obsidian file-management plugin that keeps "what you need right now" at hand,
 
 </div>
 
-![SnowAir_Video_2026-12-11_12-40-32_00-00_01-24.mp4](attachments/SnowAir_Video_2026-12-11_12-40-32_00-00_01-24.mp4)
+!(attachments/SnowAir_Video_2026-12-11_12-40-32_00-00_01-24.mp4)
 
 ## Overview
 
