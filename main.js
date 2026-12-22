@@ -25,7 +25,7 @@ const DEFAULT_SETTINGS = {
   zones: [], // { id, name, items:[{path, includeSub}] }
   activeZone: null,
   expanded: {},
-  show: { folderFileCount: false, folderSubCount: false, extension: false, ctime: false, size: false },
+  show: { folderFileCount: false, folderSubCount: false, extension: false, ctime: false, mtime: false, size: false },
   countExtensions: 'md',
   countRecursive: false,
   metaLayout: 'inline', // inline | below | hybrid
@@ -160,7 +160,7 @@ const DEFAULT_SETTINGS = {
   extIcons: '',
   typeIcons: {}, // 依檔案類型指定圖示（image / video / audio …）；未設定 = 內建預設
   metaStyle: 'default', // default | box
-  part: {}, // 各元素 { color, colorDark, pos, fit }
+  part: {}, // 各元素 { color, colorDark, pos, fit, style }；style：空 = 跟隨「資訊樣式」，default = 純文字，box = 方框
   yamlShow: { enabled: false, keys: '', include: '', exclude: '', showKey: false },
   focusPath: false, focusLinks: false, focusFollow: true,
   extFileDrop: false, extFileDropMode: 'ask', linkFormats: { image: '![{stem}]({path})', video: '[{name}]({path})', audio: '[{name}]({path})', note: '[{stem}]({path})', pdf: '[{name}]({path})', other: '[{name}]({path})' },
@@ -168,7 +168,7 @@ const DEFAULT_SETTINGS = {
   typeIconOff: {}, // 依檔案類型指定圖示：關閉的類型使用一般檔案圖示（Markdown 未設定時預設關閉）
   typeExts: {}, // 依檔案類型的副檔名清單（字串，逗號分隔）；未設定 = 內建預設
   openIconStyle: 'overlay', // overlay（懸浮在文件上方，可跟隨側邊欄）| inline（跟隨檔案資訊顯示位置排序）
-  metaLines: [['ext', 'open'], ['ctime', 'size', 'count'], ['yaml']], // 檔案資訊自訂排序：每個陣列 = 一行
+  metaLines: [['ext', 'open'], ['ctime', 'mtime', 'size', 'count'], ['yaml']], // 檔案資訊自訂排序：每個陣列 = 一行
   attachLinkMode: 'auto', // 移動附件時更新筆記中的連結：auto | ask | off
   cycleOrder: ['tree', 'list', 'dual', 'zone', 'both'], cycleOff: [],
   showFolderIcon: true,
@@ -235,12 +235,16 @@ const cycleList = (s) => {
   return l.length ? l : order;
 };
 const nextCycle = (s, cur) => { const l = cycleList(s); const i = l.indexOf(cur); return l[(i + 1) % l.length]; };
-const META_KEYS = ['ext', 'ctime', 'size', 'count', 'yaml', 'open'];
+const META_KEYS = ['ext', 'ctime', 'mtime', 'size', 'count', 'yaml', 'open'];
 const metaLinesOf = (s) => {
   const seen = new Set();
   let lines = (Array.isArray(s.metaLines) ? s.metaLines : []).filter(Array.isArray).map((l) => l.filter((k) => META_KEYS.includes(k) && !seen.has(k) && seen.add(k)));
   if (!lines.length) lines = [[]];
-  META_KEYS.forEach((k) => { if (!seen.has(k)) lines[0].push(k); });
+  META_KEYS.forEach((k) => {
+    if (seen.has(k)) return;
+    if (k === 'mtime') { const li = lines.findIndex((l) => l.includes('ctime')); if (li >= 0) { lines[li].splice(lines[li].indexOf('ctime') + 1, 0, k); return; } } // 舊設定：修改時間放在創建時間後面
+    lines[0].push(k);
+  });
   return lines;
 };
 // ----- YAML 值比較：數字／日期／時間（today、now±N 表示相對日期）-----
@@ -334,7 +338,7 @@ class FFMPosModal extends Modal {
   onOpen() {
     this.titleEl.setText(_t("Move to a position"));
     let line = 1, pos = 1;
-    new Setting(this.contentEl).setName(_t("Line")).addText((t) => { t.inputEl.type = 'number'; t.inputEl.min = '1'; t.setValue('1').onChange((v) => { line = Math.max(1, Number(v) || 1); }); });
+    new Setting(this.contentEl).setName(_t("Line number")).addText((t) => { t.inputEl.type = 'number'; t.inputEl.min = '1'; t.setValue('1').onChange((v) => { line = Math.max(1, Number(v) || 1); }); });
     new Setting(this.contentEl).setName(_t("Position in the line")).addText((t) => { t.inputEl.type = 'number'; t.inputEl.min = '1'; t.setValue('1').onChange((v) => { pos = Math.max(1, Number(v) || 1); }); });
     new Setting(this.contentEl).addButton((b) => b.setButtonText(_t("OK")).setCta().onClick(() => { this.close(); this.onSubmit(line - 1, pos - 1); }));
   }
@@ -353,33 +357,548 @@ const LANG_DATA = {
   "en": {
   },
   "zh-TW": {
+    "Columns: show and position…": "欄位顯示與位置…",
+    "Tick the columns to show. Drag a row, or use the arrows, to change the order.": "勾選要顯示的欄位；拖曳整列或用箭頭可以調整順序。",
+    "Always shown": "必須顯示",
+    "Show the notes that use this file": "顯示引用這個文件的筆記",
+    "Every QR code is saved here, so they are easy to find. Created if it does not exist. Empty = the vault root": "所有 QR code 都會存到這裡，方便查找。文件夾不存在時會自動建立。留空＝庫根目錄",
+    "Choose folder…": "選擇文件夾…",
+    "Pick a folder": "選擇文件夾",
+    "Vault root": "庫根目錄",
+    "Will be saved in: {0}": "將儲存到：{0}",
+    "Check scanning": "掃描檢查",
+    "Read a QR code from a picture": "從圖片讀取 QR code",
+    "Choose a picture from your vault, upload one, or take a photo. The text inside the QR code is shown below.": "可以從庫中選擇圖片、上傳圖片或直接拍照，QR code 裡的內容會顯示在下方。",
+    "Upload or take a photo…": "上傳或拍照…",
+    "Paste an image": "貼上圖片",
+    "Pasted image": "貼上的圖片",
+    "There is no image in the clipboard": "剪貼簿裡沒有圖片",
+    "Could not paste: ": "無法貼上：",
+    "Reading…": "讀取中…",
+    "No QR code could be read from this picture. Try a sharper, closer picture where the whole code is visible and not covered. Artistic codes (photo or heavily styled) are often too hard for this reader.": "這張圖片讀不出 QR code。請換一張更清楚、更近、整個 QR code 都完整可見且沒有被遮住的圖片。藝術風格（照片或重度造型）的 QR code，這個讀取器常常讀不出來。",
+    "Copy text": "複製文字",
+    "Use as content": "用作內容",
+    "Open link": "開啟連結",
+    "Checking…": "檢查中…",
+    "The built-in reader reads it correctly.": "內建讀取器可以正確讀出。",
+    "It was read, but the text is different from what you entered.": "讀得出來，但內容與你輸入的不同。",
+    "The built-in reader could not read it. Phone cameras are usually stronger, but try more contrast, bigger dots or a fainter photo to be safe.": "內建讀取器讀不出來。手機相機通常比它強，但為了保險，建議提高對比、加大點，或把照片調淡。",
+    "Check failed: ": "檢查失敗：",
+    "Read a QR image": "讀取 QR 圖片",
+    "Read QR code from image": "讀取圖片中的 QR code",
+    "Custom QR code": "自訂義 QR code",
+    "Copy image": "複製圖片",
+    "Save to vault": "儲存到庫",
+    "Fill in the content to see the QR code": "填入內容後就會顯示 QR code",
+    "The content is too long for a QR code. Shorten it or lower the error correction.": "內容太長，放不進 QR code。請縮短內容或降低容錯等級。",
+    "Version {0} · {1}×{1} modules · {2} characters · error correction {3}": "版本 {0} · {1}×{1} 格 · {2} 個字元 · 容錯等級 {3}",
+    "The quiet zone is less than 2 modules; some scanners may fail": "留白不足 2 格，部分掃描器可能掃不出來",
+    "Low contrast between the dots and the background": "點與背景的對比太低",
+    "Light dots on a dark background are not read by some scanner apps": "深色背景配淺色點，有些掃描 App 讀不到",
+    "A transparent background is only readable on a light surface": "透明背景只有放在淺色底上才讀得到",
+    "Each dot is under 4 px. Use a larger size or shorter content": "每個點小於 4 px，請加大尺寸或縮短內容",
+    "A large logo may stop the code from scanning": "Logo 太大可能導致無法掃描",
+    "Could not read this image": "無法讀取這張圖片",
+    "An image is set": "已設定圖片",
+    "No image chosen": "尚未選擇圖片",
+    "From the vault…": "從庫中選擇…",
+    "Upload…": "上傳…",
+    "What is it for?": "用途",
+    "Website address": "網址",
+    "Network name (SSID)": "網路名稱（SSID）",
+    "Security": "加密方式",
+    "Hidden network": "隱藏網路",
+    "Platform": "平台",
+    "Full URL": "完整網址",
+    "Phone number with country code": "含國碼的電話號碼",
+    "Username or ID": "使用者名稱或 ID",
+    "Email address": "電子郵件地址",
+    "Subject": "主旨",
+    "Message": "訊息",
+    "Phone number": "電話號碼",
+    "Company": "公司",
+    "Job title": "職稱",
+    "Address": "地址",
+    "Latitude": "緯度",
+    "Longitude": "經度",
+    "Opens this note in Obsidian when scanned (the vault must exist on the scanning device)": "掃描後會在 Obsidian 開啟這則筆記（掃描的裝置上必須有同名的庫）",
+    "Preset style": "預設樣式",
+    "Colors, dot shapes and frames. Your image and logo are kept": "包含顏色、點的形狀與外框，你設定的圖片與 Logo 會保留",
+    "Choose a preset…": "選擇預設…",
+    "Save as preset…": "儲存為預設…",
+    "Name of the preset": "預設名稱",
+    "Delete a saved preset": "刪除已儲存的預設",
+    "Dots": "點",
+    "Dot shape": "點的形狀",
+    "Dot size": "點的大小",
+    "Smaller dots leave gaps; below about 0.7 some scanners struggle": "點越小空隙越大，低於約 0.7 時部分掃描器會讀不到",
+    "Dot color": "點的顏色",
+    "Gradient": "漸層",
+    "Gradient end color": "漸層結束色",
+    "Gradient angle": "漸層角度",
+    "Transparent background": "透明背景",
+    "Saved PNG / SVG has no background": "儲存的 PNG / SVG 沒有背景",
+    "Corner markers (eyes)": "角落定位點（眼睛）",
+    "Outer shape": "外框形狀",
+    "Center shape": "中心形狀",
+    "Separate eye colors": "定位點使用獨立顏色",
+    "Use other colors for the three corner markers": "三個角落定位點使用不同的顏色",
+    "Outer color": "外框顏色",
+    "Center color": "中心顏色",
+    "Background image": "背景圖片",
+    "How the image is used": "圖片的使用方式",
+    "Dot-matrix: small dots over the picture (like a halftone). Faded: the picture behind normal dots": "點陣：在圖片上以小點呈現（類似半色調）。淡化：圖片放在一般的點後面",
+    "Dot size on the photo": "圖片上的點大小",
+    "Bigger dots scan more easily but hide more of the picture": "點越大越容易掃描，但會遮住更多圖片",
+    "Fade the picture": "淡化圖片",
+    "Higher = lighter picture, easier to scan": "越高圖片越淡，越容易掃描",
+    "Tip: choose error correction H in the Size and output tab for photo backgrounds": "提示：使用圖片背景時，請到「尺寸與輸出」分頁把容錯等級設為 H",
+    "Logo in the center": "中央 Logo",
+    "Logo": "Logo",
+    "Logo size": "Logo 大小",
+    "Percent of the code. Keep it at or below 25%": "佔 QR code 的比例，建議不超過 25%",
+    "Logo backing": "Logo 底板",
+    "Backing color": "底板顏色",
+    "Frame": "外框",
+    "Frame color": "外框顏色",
+    "Frame thickness": "外框粗細",
+    "Label": "標籤",
+    "Text under the code, e.g. SCAN ME. Empty = no label": "顯示在 QR code 下方的文字，例如 SCAN ME。留空＝不顯示",
+    "Label color": "標籤顏色",
+    "Same as the frame color unless you change it": "不修改的話與外框顏色相同",
+    "Pixels of the saved image. SVG is always sharp at any size": "儲存圖片的像素大小。SVG 放大到任何尺寸都清晰",
+    "Quiet zone (modules)": "留白（格數）",
+    "Empty border around the code. Scanners need at least 2": "QR code 四周的空白邊，掃描器至少需要 2 格",
+    "Error correction": "容錯等級",
+    "Higher levels survive damage, logos and photos but make denser codes. Automatic picks for you": "等級越高，越能承受破損、Logo 與圖片，但圖案會更密。自動＝由程式決定",
+    "PNG and SVG": "PNG 與 SVG",
+    "Without extension. An existing file is never overwritten": "不含擴展名。不會覆蓋已存在的文件",
+    "Insert into the current note": "插入到目前的筆記",
+    "Adds an embed link at the cursor after saving": "儲存後在游標位置加入內嵌連結",
+    "Choose a background image in the Image and logo tab to use this style": "請先到「圖片與 Logo」分頁選擇背景圖片，才能使用這個樣式",
+    "Could not copy the image: ": "無法複製圖片：",
+    "Could not save: ": "無法儲存：",
+    "Edit audio: {0}": "編輯音頻：{0}",
+    "Reading the audio…": "正在讀取音頻…",
+    "0 = until the end. Only the preview is limited; the export is complete": "0＝到結尾。只限制預覽，匯出仍是完整內容",
+    "from (s)": "從（秒）",
+    "ffmpeg could not read this file as audio": "ffmpeg 無法把這個文件當作音頻讀取",
+    "mono": "單聲道",
+    "stereo": "立體聲",
+    "That would remove everything": "這樣會把全部內容都刪掉",
+    "Choose an audio file": "選擇音頻文件",
+    "Drag on the waveform to select, or type a time (seconds or mm:ss)": "在波形上拖曳選取，或輸入時間（秒數或 mm:ss）",
+    "Set start from the player": "用播放位置設為開始",
+    "Set end from the player": "用播放位置設為結束",
+    "Select a range first (the end must be after the start)": "請先選取範圍（結束時間必須在開始之後）",
+    "Everything works on the original timeline. The list below shows what will be kept, in order": "所有操作都以原始音頻的時間軸為準。下方清單是最後會保留的片段與順序",
+    "Keep only the selection": "只保留選取範圍",
+    "Delete the selection": "刪除選取範圍",
+    "Split at the player": "在播放位置拆分",
+    "Segments to keep": "保留的片段",
+    "Smooth the joins": "平滑接合處",
+    "A very short fade at each cut so there are no clicks": "每個切點加極短的淡入淡出，避免出現喀聲",
+    "Trim the silence": "裁掉靜音",
+    "Trim silence at the start": "裁掉開頭的靜音",
+    "Trim silence at the end": "裁掉結尾的靜音",
+    "Silence threshold (dB)": "靜音門檻（dB）",
+    "Sound quieter than this counts as silence": "比這個更小聲的部分視為靜音",
+    "(this audio, with the edits of the other tabs)": "（這段音頻，含其他分頁的編輯）",
+    "Audio files to append": "要接在後面的音頻",
+    "They follow this audio in the listed order": "依列表順序接在這段音頻之後",
+    "Crossfade (seconds)": "交叉淡化（秒）",
+    "0 = join them directly": "0＝直接接起來",
+    "Level": "音量",
+    "0 = unchanged. +6 is about twice as loud, -6 about half": "0＝不變。+6 約為兩倍大聲，-6 約為一半",
+    "Normalize loudness": "響度標準化",
+    "Brings the whole audio to a standard loudness": "把整段音頻調整到標準響度",
+    "Target loudness": "目標響度",
+    "Compressor": "壓縮器",
+    "Evens out loud and quiet parts": "讓大聲與小聲的部分更平均",
+    "Threshold (dB)": "門檻（dB）",
+    "Ratio": "壓縮比",
+    "Limiter": "限幅器",
+    "Stops peaks from clipping": "避免音量尖峰爆音",
+    "Volume automation": "音量自動化",
+    "at": "在",
+    "volume (dB)": "音量（dB）",
+    "Volume points": "音量控制點",
+    "The volume moves smoothly from point to point, on the timeline of the finished audio": "音量會在控制點之間平順變化，時間以完成後的音頻為準",
+    "Add a point at the player": "在播放位置加一個點",
+    "Fade out ends: -20 dB": "結尾漸弱：-20 dB",
+    "Quick settings": "快速設定",
+    "Starting points. You can fine-tune everything below": "作為起點，下方所有項目都可以再微調",
+    "Background noise and hiss": "背景雜音與嘶嘶聲",
+    "Noise reduction (dB)": "降噪強度（dB）",
+    "0 = off. Start around 10–15; very high values make voices sound watery": "0＝關閉。建議從 10–15 開始，太高會讓人聲變得像在水裡",
+    "Noise floor (dB)": "底噪音量（dB）",
+    "About how loud the background noise is. Quieter noise = lower value": "背景雜音大約有多大聲。雜音越小聲，數值越低",
+    "Follow changing noise": "追蹤變動的雜音",
+    "Lets the noise estimate adapt over time. Try it if the noise changes; it can also weaken the effect": "讓雜音估計隨時間調整。雜音會變動時可以試試，但也可能減弱效果",
+    "Cut high frequencies above (Hz)": "切掉高於此頻率的聲音（Hz）",
+    "Reduces hiss. 0 = off": "減少嘶嘶聲。0＝關閉",
+    "Wind, rumble and electrical hum": "風聲、低頻轟隆聲與電流聲",
+    "Cut low frequencies below (Hz)": "切掉低於此頻率的聲音（Hz）",
+    "Reduces wind, rumble and handling noise. 0 = off; voices work well at 80–150": "減少風聲、轟隆聲與手持雜音。0＝關閉；人聲建議 80–150",
+    "Electrical hum": "電流嗡嗡聲",
+    "Removes the hum and its overtones": "移除嗡嗡聲與它的倍頻",
+    "Noise gate": "噪音閘門",
+    "Silence the quiet parts": "讓小聲的部分變靜音",
+    "Mutes sound below the threshold, e.g. between sentences": "低於門檻的聲音會被靜音，例如句子之間的空檔",
+    "Main audio": "主音頻",
+    "Mute the main audio": "主音頻靜音",
+    "Main audio volume (dB)": "主音頻音量（dB）",
+    "Used when other tracks are mixed in": "混入其他音軌時使用",
+    "Other tracks": "其他音軌",
+    "No other tracks yet. Add a background music file or record a narration.": "目前沒有其他音軌。可以添加背景音樂，或錄製旁白。",
+    "Starts at (s)": "開始於（秒）",
+    "Fade in (s)": "淡入（秒）",
+    "Fade out (s)": "淡出（秒）",
+    "Use from": "使用從",
+    "Use until": "使用到",
+    "Loop to the end": "循環播放到結尾",
+    "Lower it under the main audio": "主音頻出聲時壓低這軌",
+    "Mute": "靜音",
+    "Add a track": "添加音軌",
+    "Background music, effects or narration, laid over the main audio": "背景音樂、音效或旁白，疊加在主音頻上",
+    "Add audio…": "添加音頻…",
+    "Record a narration": "錄製旁白",
+    "Records from the microphone and adds it as a track": "用麥克風錄音，並自動加成一條音軌",
+    "Stop recording": "停止錄音",
+    "Start recording": "開始錄音",
+    "The switch plays the main audio while you record, so you can speak along with it. Wear headphones to avoid an echo.": "開關開啟時，錄音期間會同步播放主音頻，方便你對著它說話。請戴耳機，避免產生回音。",
+    "File size preset": "文件大小預設",
+    "Pick a goal and the values below are filled in for you": "選一個目標，下方的設定會自動填好",
+    "Convert to": "轉換成",
+    "The result is a new file; the original is kept": "結果會存成新文件，原文件保持不變",
+    "Sample rate": "取樣率",
+    "Keep = same as the original": "保持＝與原本相同",
+    "Channels": "聲道",
+    "Bit depth": "位元深度",
+    "Bitrate": "位元率",
+    "Higher = better quality and bigger file": "越高音質越好、文件越大",
+    "Recording is not available here": "這裡無法錄音",
+    "Could not open the microphone: ": "無法開啟麥克風：",
+    "Could not save the recording: ": "無法儲存錄音：",
+    "Recording saved: {0}": "錄音已儲存：{0}",
+    "{0} segment(s), {1}": "{0} 個片段，共 {1}",
+    "Trim silence": "裁掉靜音",
+    "Merge {0} file(s)": "合併 {0} 個文件",
+    "Noise reduction": "降噪",
+    "Normalize": "標準化",
+    "{0} extra track(s)": "{0} 條額外音軌",
+    "same rate": "相同取樣率",
+    "A segment has an invalid start / end time": "有片段的開始／結束時間不正確",
+    "No audio selected": "沒有選取音頻",
+    "Audio editing is only available on desktop.": "編輯音頻只能在桌面版使用。",
+    "Image and logo": "圖片與 Logo",
+    "Frame and label": "外框與標籤",
+    "Size and output": "尺寸與輸出",
+    "Square": "方形",
+    "Rounded": "圓角",
+    "Round dots": "圓點",
+    "Diamonds": "菱形",
+    "Vertical bars": "直條",
+    "Octagon": "八角形",
+    "Plus": "十字",
+    "Don't use": "不使用",
+    "Dot-matrix over the photo": "在照片上用點陣呈現",
+    "Faded photo behind the code": "淡化照片放在後面",
+    "Rounded square": "圓角方形",
+    "L · 7%": "L · 7%",
+    "M · 15%": "M · 15%",
+    "Q · 25%": "Q · 25%",
+    "H · 30%": "H · 30%",
+    "Volume": "音量",
+    "Multitrack and recording": "多軌與錄音",
+    "Format and quality": "格式與音質",
+    "No noise reduction": "不降噪",
+    "Light cleanup": "輕度清理",
+    "Voice cleanup": "人聲清理",
+    "Reduce wind": "減少風聲",
+    "Remove 50 Hz hum": "移除 50 Hz 嗡嗡聲",
+    "Remove 60 Hz hum": "移除 60 Hz 嗡嗡聲",
+    "Strong": "強力",
+    "Best quality · WAV 24-bit": "最佳音質 · WAV 24 位元",
+    "High quality · MP3 256 kbps": "高音質 · MP3 256 kbps",
+    "Balanced · MP3 128 kbps": "平衡 · MP3 128 kbps",
+    "Small · MP3 64 kbps mono": "小文件 · MP3 64 kbps 單聲道",
+    "Voice memo · Opus 32 kbps mono": "語音備忘 · Opus 32 kbps 單聲道",
+    "Mono": "單聲道",
+    "Stereo": "立體聲",
+    "−23 LUFS · broadcast": "−23 LUFS · 廣播",
+    "−16 LUFS · podcast": "−16 LUFS · Podcast",
+    "−14 LUFS · streaming": "−14 LUFS · 串流平台",
+    "Classic black": "經典黑",
+    "Ocean blue": "海洋藍",
+    "Blue gradient": "藍色漸層",
+    "Sunset gradient": "夕陽漸層",
+    "Forest green": "森林綠",
+    "Brass (steampunk)": "黃銅（蒸氣朋克）",
+    "Round badge": "圓形徽章",
+    "Card with label": "附標籤的卡片",
+    "Photo dot-matrix": "照片點陣",
+    "Faded photo": "淡化照片",
+    "Website (URL)": "網站（URL）",
+    "Wi-Fi": "Wi-Fi",
+    "Social media": "社群媒體",
+    "Email": "電子郵件",
+    "Phone call": "撥打電話",
+    "SMS message": "簡訊",
+    "Contact card (vCard)": "聯絡人名片（vCard）",
+    "Obsidian note link": "Obsidian 筆記連結",
+    "Edit audio": "編輯音頻",
+    "Custom QR code…": "自訂義 QR code…",
+    "50 Hz (Europe, China)": "50 Hz（歐洲、中國）",
+    "60 Hz (Taiwan, North America)": "60 Hz（台灣、北美）",
+    "Convert and preview": "轉化並預覽",
+    "Preview of the converted result": "轉化後的預覽",
+    "Preview length (seconds)": "預覽長度（秒）",
+    "0 = the whole range. Only the preview is limited; the export uses the full range": "0＝整段範圍。只限制預覽，匯出時仍使用完整範圍",
+    "Converted. Check the preview, then press Export.": "已轉化。請先看預覽，確認後再按「匯出」。",
+    "The settings changed. Press Convert and preview again.": "設定已更改，請再按一次「轉化並預覽」。",
+    "Press Convert and preview to check the result before exporting.": "匯出前請先按「轉化並預覽」確認結果。",
+    "Making the preview…": "正在製作預覽…",
+    "Preview failed: ": "預覽失敗：",
+    "Edit video": "編輯影片",
+    "ffmpeg path (video editing)": "ffmpeg 路徑（影片編輯）",
+    "Leave empty to find ffmpeg automatically (PATH and common install folders)": "留空則自動尋找 ffmpeg（PATH 與常見安裝位置）",
+    "Test": "測試",
+    "ffmpeg was not found": "找不到 ffmpeg",
+    "Font for video text": "影片文字字體",
+    "Path of a font file used when adding text to a video. Empty = a system font with Chinese / Japanese characters is picked automatically": "為影片添加文字時使用的字體文件路徑。留空＝自動挑選系統中含中日文字的字體",
+    "Edit video: {0}": "編輯影片：{0}",
+    "Reading the video…": "正在讀取影片…",
+    "(this format cannot be previewed here, but it can still be edited)": "（此格式無法在這裡預覽，但仍可編輯）",
+    "Show command": "顯示指令",
+    "ffmpeg could not read this file as a video": "ffmpeg 無法把這個文件當作影片讀取",
+    "Could not start ffmpeg: ": "無法啟動 ffmpeg：",
+    "with audio": "有聲音",
+    "no audio": "無聲音",
+    "Video editing needs ffmpeg, but it was not found on this computer.": "編輯影片需要 ffmpeg，但在這台電腦上找不到。",
+    "Install ffmpeg (https://ffmpeg.org), then set its path in the plugin settings → Attachment manager. If it is in your PATH, leaving the path empty is enough.": "請先安裝 ffmpeg（https://ffmpeg.org），再到插件設定 → 附件管理填入路徑。如果它已在系統 PATH 中，路徑留空即可。",
+    "Video editing is only available on desktop.": "編輯影片只能在桌面版使用。",
+    "Choose ffmpeg file…": "選擇 ffmpeg 文件…",
+    "Trim": "裁剪",
+    "Seconds or mm:ss. Empty = from the beginning": "秒數或 mm:ss。留空＝從頭開始",
+    "Empty = to the end": "留空＝到最後",
+    "Use the player position": "使用播放器目前的位置",
+    "Play or pause the video above, then press a button to copy its current time": "先播放或暫停上方影片，再按按鈕帶入目前時間",
+    "Set start": "設為開始",
+    "Set end": "設為結束",
+    "Fast cut (no re-encoding)": "快速剪裁（不重新編碼）",
+    "Very fast and lossless, but cuts land on keyframes. Only used when nothing else in the other tabs needs re-encoding": "速度很快且無損，但剪裁點會落在關鍵幀上。只有其他分頁都沒有需要重新編碼的處理時才會使用",
+    "Rotate and flip": "旋轉與翻轉",
+    "Flip horizontally": "水平翻轉",
+    "Cut points": "切點",
+    "Times separated by commas, e.g. 01:30, 04:10": "以逗號分隔的時間，例如 01:30, 04:10",
+    "Seconds per part": "每段秒數",
+    "Number of parts": "段數",
+    "Fast split (no re-encoding)": "快速拆分（不重新編碼）",
+    "Cuts land on keyframes. Turn off for exact cuts (slower)": "切點會落在關鍵幀上。關閉後可精準切割（較慢）",
+    "Split now": "立即拆分",
+    "Saves each part as its own file next to the original": "每一段會各自存成文件，放在原影片旁邊",
+    "(this video)": "（這支影片）",
+    "Videos to append": "要接在後面的影片",
+    "They follow this video in the listed order. The first video decides the size and frame rate. Uses the quality set in the Export tab": "依列表順序接在這支影片之後。以第一支影片的尺寸與幀率為準，畫質使用「匯出」分頁的設定",
+    "Add video…": "添加影片…",
+    "Choose a video": "選擇影片",
+    "Merge now": "立即合併",
+    "Resolution": "解析度",
+    "The width follows the picture's aspect ratio": "寬度會依畫面比例自動計算",
+    "Width (px)": "寬度（px）",
+    "Leave one empty to follow the aspect ratio": "其中一個留空則依畫面比例計算",
+    "Height (px)": "高度（px）",
+    "When the ratio differs": "比例不同時",
+    "Crop the picture": "裁切畫面",
+    "Original size: {0}×{1}": "原始尺寸：{0}×{1}",
+    "Left offset (X)": "左側位移（X）",
+    "Top offset (Y)": "上方位移（Y）",
+    "Compress": "壓縮",
+    "Quality (CRF)": "畫質（CRF）",
+    "Lower = better quality and bigger file. About 18 is near lossless, 23 is the default, 30 is small": "越低畫質越好、文件越大。約 18 接近無損，23 為預設，30 則偏小",
+    "Encoding speed": "編碼速度",
+    "Slower speeds make smaller files at the same quality": "速度越慢，同樣畫質下文件越小",
+    "Target file size (MB)": "目標文件大小（MB）",
+    "Optional. Picks a bitrate to reach about this size and overrides the quality above": "選填。會挑選位元率以接近此大小，並覆蓋上方的畫質設定",
+    "Video codec": "影片編碼",
+    "H.265 is smaller but not playable everywhere": "H.265 較小，但不是所有裝置都能播放",
+    "Convert the format": "格式轉換",
+    "Container": "封裝格式",
+    "The result is saved as a new file; the original is kept": "結果會存成新文件，原文件保持不變",
+    "Gamma": "伽瑪",
+    "Reset adjustments": "重設調整",
+    "Sound": "聲音",
+    "Remove the audio": "移除音頻",
+    "The exported video has no sound": "匯出的影片不會有聲音",
+    "Volume (dB)": "音量（dB）",
+    "0 = unchanged, +6 is about twice as loud, -6 about half": "0＝不變，+6 約為兩倍大聲，-6 約為一半",
+    "Fade in (seconds)": "淡入（秒）",
+    "Fade out (seconds)": "淡出（秒）",
+    "Extract the audio": "提取音頻",
+    "Audio format": "音頻格式",
+    "Bitrate (kbps)": "位元率（kbps）",
+    "Ignored for WAV and FLAC": "WAV 與 FLAC 不適用",
+    "Extract audio": "提取音頻",
+    "Uses the start / end of the Basics tab and the volume above": "會使用「基本操作」分頁的開始／結束時間與上方的音量",
+    "Speed": "速度",
+    "Slow motion below 1×, fast forward above 1×. The pitch of the sound is kept": "低於 1× 為慢動作，高於 1× 為快轉，聲音的音高會保持不變",
+    "Custom speed": "自訂速度",
+    "A number between 0.25 and 8": "0.25 到 8 之間的數字",
+    "Subtitles": "字幕",
+    "Subtitle file": "字幕文件",
+    ".srt, .ass or .vtt in your vault": "庫中的 .srt、.ass 或 .vtt",
+    "Choose a subtitle file": "選擇字幕文件",
+    "Subtitle mode": "字幕方式",
+    "Burn in = part of the picture. Embed = a track you can switch off": "燒錄＝直接成為畫面的一部分；內嵌＝可以關閉的字幕軌",
+    "Add text": "添加文字",
+    "Font size": "字體大小",
+    "Dark background box": "深色底框",
+    "Margin (px)": "邊距（px）",
+    "Show from": "開始顯示",
+    "Optional. Time in the exported video": "選填。以匯出後影片的時間計算",
+    "Show until": "顯示到",
+    "Watermark image": "浮水印圖片",
+    "A PNG with a transparent background works best": "使用透明背景的 PNG 效果最好",
+    "Choose an image": "選擇圖片",
+    "Size (% of the video width)": "大小（佔影片寬度的 %）",
+    "Opacity (%)": "不透明度（%）",
+    "Audio codec": "音頻編碼",
+    "Frame rate (fps)": "幀率（fps）",
+    "Empty = same as the original": "留空＝與原影片相同",
+    "Video bitrate (kbps)": "影片位元率（kbps）",
+    "Optional. Overrides the quality (CRF) of the File tab": "選填。會覆蓋「文件處理」分頁的畫質（CRF）",
+    "Audio bitrate (kbps)": "音頻位元率（kbps）",
+    "Location": "位置",
+    "Created if it does not exist": "不存在時會自動建立",
+    "Added to the original name. Existing files are never overwritten": "加在原名稱之後。不會覆蓋已存在的文件",
+    "Trim {0} – {1}": "裁剪 {0} – {1}",
+    "end": "結尾",
+    "Rotate {0}°": "旋轉 {0}°",
+    "Crop {0}×{1}": "裁切 {0}×{1}",
+    "Scale {0}": "縮放 {0}",
+    "Adjust picture": "畫面調整",
+    "Filter: {0}": "濾鏡：{0}",
+    "Remove audio": "移除音頻",
+    "Volume {0} dB": "音量 {0} dB",
+    "Speed {0}×": "速度 {0}×",
+    "No changes yet": "尚未做任何修改",
+    "The start or end time is not valid": "開始或結束時間格式不正確",
+    "The start / end times are outside the video": "開始／結束時間超出影片範圍",
+    "Saved {0} file(s): {1}": "已儲存 {0} 個文件：{1}",
+    "Stopped": "已停止",
+    "ffmpeg failed: ": "ffmpeg 執行失敗：",
+    "This video has no audio": "這支影片沒有聲音",
+    "The video length is unknown": "無法取得影片長度",
+    "Enter a number of seconds": "請輸入秒數",
+    "A cut point is not valid": "有切點格式不正確或超出範圍",
+    "Add at least one cut point": "請至少添加一個切點",
+    "Add at least one more video": "請至少再添加一支影片",
+    "Reading the videos…": "正在讀取影片…",
+    "One of the files could not be read as a video": "其中一個文件無法當作影片讀取",
+    "Some videos have no audio, so the merged video has no sound": "有些影片沒有聲音，因此合併後的影片也沒有聲音",
+    "ffmpeg command": "ffmpeg 指令",
+    "ffmpeg found": "已找到 ffmpeg",
+    "That file did not run as ffmpeg": "這個文件無法當作 ffmpeg 執行",
+    "No video selected": "沒有選取影片",
+    "Basics": "基本操作",
+    "File": "文件處理",
+    "Picture": "畫面調整",
+    "Playback": "播放效果",
+    "Times (cut points)": "依時間（切點）",
+    "Every N seconds": "每 N 秒",
+    "N equal parts": "平均分成 N 段",
+    "Keep the original size": "保持原尺寸",
+    "Preset height": "預設高度",
+    "Custom width / height": "自訂寬度／高度",
+    "Fit inside (add black bars)": "完整放入（補黑邊）",
+    "Fastest": "最快",
+    "Very fast": "很快",
+    "Fast": "快",
+    "Medium": "中等",
+    "Slow": "慢",
+    "Slowest": "最慢",
+    "Automatic": "自動",
+    "H.264": "H.264",
+    "H.265 (HEVC)": "H.265（HEVC）",
+    "VP9": "VP9",
+    "Black and white": "黑白",
+    "Sepia": "懷舊褐色",
+    "Vivid": "鮮豔",
+    "Warm": "暖色",
+    "Cool": "冷色",
+    "Sharpen": "銳化",
+    "Reduce noise": "降噪",
+    "Vignette": "暗角",
+    "Negative": "負片",
+    "Burn into the picture": "燒錄到畫面",
+    "Embed as a track": "內嵌為字幕軌",
+    "Copy (no re-encoding)": "複製（不重新編碼）",
+    "AAC": "AAC",
+    "MP3": "MP3",
+    "Opus": "Opus",
+    "Next to the original": "與原影片同一個文件夾",
+    "A folder in the vault": "庫中的指定文件夾",
+    "Top left": "左上",
+    "Top center": "上中",
+    "Top right": "右上",
+    "Middle left": "左中",
+    "Middle right": "右中",
+    "Bottom left": "左下",
+    "Bottom center": "下中",
+    "Bottom right": "右下",
+    "Extract": "提取",
+    "90° clockwise": "順時針 90°",
+    "180°": "180°",
+    "90° counter-clockwise": "逆時針 90°",
+    "Swap files / names…": "文件／文件名交換…",
+    "Swap two files": "交換兩個文件",
+    "Swap two folders": "交換兩個文件夾",
+    "Swap the places and/or the names of the two items. Links in your notes are updated.": "交換兩個項目的位置和／或名稱，筆記中的連結會一併更新。",
+    "What to swap": "交換內容",
+    "Places = each item moves into the other's folder. Names = the two names are exchanged where they are.": "位置＝兩個項目各自移到對方所在的文件夾；名稱＝兩個項目留在原處，只互換名稱。",
+    "Places and names": "位置與名稱都交換",
+    "Places only (files / folders)": "只交換文件（位置）",
+    "Names only": "只交換文件名",
+    "Keep each file's extension": "保留各自的擴展名",
+    "Only the part before the extension is swapped": "只交換擴展名以前的名稱",
+    "Position in the manual order": "手動排序中的位置",
+    "Only matters when the sort mode is manual": "只在排序模式為手動時有作用",
+    "Automatic (names: keep own position; places: take the other's position)": "自動（換名稱：留在原位；換位置：換到對方的位置）",
+    "Each item keeps its own position": "各自留在原本的位置",
+    "Each item takes the other's position": "各自換到對方的位置",
+    "Leave it to the plugin": "交給插件預設處理",
+    "The two items are nested inside each other": "兩個項目互相包含（其中一個在另一個裡面）",
+    "Both items must be checked": "兩個項目必須同時勾選",
+    "Nothing would change with these settings": "依目前設定不會有任何改變",
+    "Converted. Press Apply to swap.": "已轉化，按「套用」執行交換。",
+    "The preview is not converted yet. Press Convert to confirm it.": "預覽尚未轉化，請按「轉化」確認。",
+    "Swapped \"{0}\" and \"{1}\"": "已交換「{0}」與「{1}」",
+    "Swap failed: ": "交換失敗：",
     "On: use this icon. Off: use the file icon": "開啟：使用此圖示；關閉：使用文件圖示",
     "Open icon style": "開啟圖示樣式",
-    "Overlay on the file (default): the icons sit on the right of the row and can follow the sidebar. Follow the file info position: the icons are ordered together with the extension, time, size …": "懸浮在文件上方（預設）：圖示放在列的右側，可設定跟隨側邊欄移動。跟隨文件資訊顯示位置：圖示會和副檔名、時間、大小…一起排序",
+    "Overlay on the file (default): the icons sit on the right of the row and can follow the sidebar. Follow the file info position: the icons are ordered together with the extension, time, size …": "懸浮在文件上方（預設）：圖示放在列的右側，可設定跟隨側邊欄移動。跟隨文件資訊顯示位置：圖示會和擴展名、時間、大小…一起排序",
     "Overlay on the file (default)": "懸浮在文件上方（預設）",
     "Follow the file info position": "跟隨文件資訊顯示位置排序",
     "Custom order (drag or right-click)": "自訂義排序位置（拖動或右鍵）",
     "Created time": "建立時間",
     "Drag an item, or right-click it, to change its order. Line 1 is the line of the file name; other lines are below it. In this mode the per-item position setting is not used": "拖動項目，或在項目上按右鍵來調整順序。第 1 行與文件名同一行，其他行在文件名下方。此模式下不使用各元素的「位置」設定",
     "Line 1 (with the name)": "第 1 行（文件名同一行）",
-    "File extensions of this type, separated by commas": "此類型的副檔名，以逗號分隔",
-    "Reset the extension list": "重置副檔名清單",
+    "File extensions of this type, separated by commas": "此類型的擴展名，以逗號分隔",
+    "Reset the extension list": "重置擴展名清單",
     "This item is turned off in the settings; you can still move it": "此項目在設定中已關閉（仍可移動排序）",
     "Line {0}": "第 {0} 行",
     "Move forward": "往前",
     "Move back": "往後",
     "Move to the previous line": "移到上一行",
     "Move to the next line": "移到下一行",
-    "Move to a position…": "移動到指定位置…",
     "Move to a position": "移動到指定位置",
-    "Line": "行",
     "Position in the line": "行內位置",
     "Remove this line": "刪除這一行",
     "+ Add a line": "＋ 添加一行",
     "When attachments are moved: update links in notes": "移動附件時：更新筆記中的連結",
     "Applies when this plugin moves an attachment (drag and drop, automation). Automatic (default): links in your notes are updated, as in Obsidian. Ask: you choose each time. Off: only the file moves and links are left alone": "此插件移動附件時（拖動、自動化）套用。自動更新（預設）：筆記中的附件連結會一併更新（如同 Obsidian）；詢問：每次由你決定；不更新：只移動文件，不動連結",
     "Update automatically (default)": "自動更新（預設）",
-    "Ask each time": "每次詢問",
     "Do not update": "不更新",
     "Move attachment": "移動附件",
     "Update the links to \"{0}\" in your notes?": "要更新筆記中指向「{0}」的連結嗎？",
@@ -395,14 +914,11 @@ const LANG_DATA = {
     "If a same-name file exists": "目的地有同名文件時",
     "Ask (default)": "詢問（預設）",
     "Add a number (1, 2, 3 …)": "添加序號（1、2、3…）",
-    "Change a YAML value": "修改 YAML 值",
-    "YAML property": "YAML 屬性",
-    "Tokens: {name} {ext} {date} {time} {datetime} {date:YYYYMMDD} {seq} {seq:3} {prop:key} {folder}. Empty name rule = keep the name": "可用代號：{name} 名稱、{ext} 副檔名、{date} 日期、{time} 時間、{datetime} 日期時間、{date:YYYYMMDD} 自訂格式、{seq} 序號（{seq:3} = 001）、{prop:屬性} YAML 值、{folder} 所在文件夾。名稱規則留空 = 保持原名",
+    "Tokens: {name} {ext} {date} {time} {datetime} {date:YYYYMMDD} {seq} {seq:3} {prop:key} {folder}. Empty name rule = keep the name": "可用代號：{name} 名稱、{ext} 擴展名、{date} 日期、{time} 時間、{datetime} 日期時間、{date:YYYYMMDD} 自訂格式、{seq} 序號（{seq:3} = 001）、{prop:屬性} YAML 值、{folder} 所在文件夾。名稱規則留空 = 保持原名",
     "Rule name": "名稱",
     "= (any of the values)": "=（符合任一值）",
     "> < ≥ ≤ compare numbers, dates (2026-12-05), times (09:30). Relative dates: today, now+3d, today-1w. With these operators only the first value is used": "> < ≥ ≤ 可比較數字、日期（2026-12-05）、時間（09:30）。相對日期：today、now+3d、today-1w。使用這些比較符號時只取第一個值",
     "Exclude (one per line: sub-folder, sub-file, name, or a pattern with * ?)": "排除規則（每行一個：子文件夾、子文件、名稱，或含 * ? 的樣式）",
-    "Move attachments with the note": "移動筆記時一併移動附件",
     "Attachments that other notes also use are copied instead of moved": "如果附件還有其他筆記使用，則改用複製",
     "Attachments: moved {0}, copied {1}": "附件：移動 {0}、複製 {1}",
     "Focus the current note's path": "聚焦當前筆記路徑",
@@ -415,20 +931,16 @@ const LANG_DATA = {
     "Tick the layouts that the cycle button goes through and set their order. Only used when the top view-mode button is the merged cycle button": "勾選「點擊切換面版」按鈕要循環的樣式，並可調整循環順序；僅在頂部按鈕為「循環按鈕（合併）」時使用",
     "Keep at least one layout ticked": "至少要保留一個樣式",
     "File icons by type": "依文件類型指定圖示",
-    "Images, videos, audio and more. Clear an icon to use the generic file icon. An entry in \"File icons by extension\" below takes priority": "圖片、影片、音頻等類型。清空圖示即使用一般文件圖示；下方「依副檔名指定文件圖示」的設定優先",
+    "Images, videos, audio and more. Clear an icon to use the generic file icon. An entry in \"File icons by extension\" below takes priority": "圖片、影片、音頻等類型。清空圖示即使用一般文件圖示；下方「依擴展名指定文件圖示」的設定優先",
     "Same as file icon": "同「文件圖示」",
     "Markdown / text": "Markdown／文字",
     "PDF": "PDF",
     "Code / data": "程式碼／資料",
-    "Archives": "壓縮檔",
     "Office documents": "Office 文件",
     "Element appearance": "元素外觀與位置",
     "Info style": "資訊樣式",
-    "Default: plain text (as now). Boxed: every extension / time / size / count / YAML item sits in a rounded box tinted with its color": "預設：純文字（現在的樣子）。方框：副檔名、時間、大小、統計、YAML 每個項目都以圓角方框顯示，邊框帶有該項目的顏色",
     "Boxed": "方框",
-    "File name": "文件名稱",
     "Folder name": "文件夾名稱",
-    "File info (created time, size)": "文件資訊（建立時間、大小）",
     "Counts (folder statistics)": "統計（文件夾數量）",
     "YAML info": "YAML 資訊",
     "{0}: color": "{0}：顏色",
@@ -503,7 +1015,6 @@ const LANG_DATA = {
     "All": "全部",
     "OK": "確定",
     "Please confirm": "請確認",
-    "Cancel": "取消",
     "Add to focus zone": "加入專注區",
     "+ New focus zone…": "＋ 添加專注區…",
     "New focus zone name": "新專注區名稱",
@@ -516,13 +1027,12 @@ const LANG_DATA = {
     "List replace": "名單替換",
     "Drag the ⋮⋮ handle or use ↑ ↓ to change the order (numbering follows this order)": "拖動左邊的 ⋮⋮ 或按 ↑ ↓ 調整順序（編號會依照這個順序計算）",
     "Save as preset": "儲存為方案",
-    "Apply": "套用",
     "Batch rename ({0} items)": "批量重新命名（{0} 個項目）",
     "Step": "遞增",
     "Zero-padding digits": "補零位數",
     "0 means no padding": "0 代表不補零",
     "Name list": "名稱清單",
-    "One name per line, applied in order to the files below (extensions are kept). Paste directly or import a text file": "每行一個名稱，依序套用到下面的文件（副檔名會保留）。可直接貼上，或匯入文字檔",
+    "One name per line, applied in order to the files below (extensions are kept). Paste directly or import a text file": "每行一個名稱，依序套用到下面的文件（擴展名會保留）。可直接貼上，或匯入文字文件",
     "Import list…": "匯入名單…",
     "Find": "尋找",
     "Replace with": "取代為",
@@ -539,8 +1049,6 @@ const LANG_DATA = {
     "The list has {0} names but only {1} items: the extra {2} names will not be used (you can ignore this warning)": "名單有 {0} 個名稱，但只有 {1} 個項目：多出的 {2} 個名稱不會使用（可忽略此提示）",
     "The list has only {0} names but there are {1} items: the last {2} items keep their original names (you can ignore this warning)": "名單只有 {0} 個名稱，但有 {1} 個項目：後面 {2} 個項目會維持原名（可忽略此提示）",
     "Drag to reorder": "拖動調整順序",
-    "Move up": "往上",
-    "Move down": "往下",
     "Renamed {0} items": "已重新命名 {0} 個項目",
     "Rename failed: ": "重新命名失敗：",
     "Choose icon": "選擇圖示",
@@ -556,15 +1064,13 @@ const LANG_DATA = {
     "Icon": "圖示",
     "Icon name / emoji": "圖示名稱 / emoji",
     "Text color": "文字顏色",
-    "Background color": "背景顏色",
     "Background opacity": "背景透明度",
     "100 = opaque; lower values are more transparent": "100 = 不透明；數值越小越透明",
     "Clear appearance": "清除外觀",
     "Properties": "屬性",
     "Name": "名稱",
-    "Path": "路徑",
     "Type": "類型",
-    "Extension": "副檔名",
+    "Extension": "擴展名",
     "Size": "大小",
     "Contents": "內容",
     "{0} files, {1} subfolders (including all levels)": "{0} 個文件、{1} 個子文件夾（含所有子層）",
@@ -616,7 +1122,6 @@ const LANG_DATA = {
     "Leave empty = all list properties": "留空 = 全部清單屬性",
     "Value type": "值的類型",
     "Auto-detect": "自動判斷",
-    "Text": "文字",
     "List (comma-separated)": "清單（以逗號分隔）",
     "Number": "數字",
     "Checkbox (true / false)": "核取方塊（true／false）",
@@ -673,7 +1178,6 @@ const LANG_DATA = {
     "No operations yet. Fill in the form above and press \"Convert\".": "尚未添加任何操作。填寫上面的表單後按「轉化」。",
     "Edit this operation": "編輯此操作",
     "Remove this operation": "移除此操作",
-    "Preview": "預覽",
     "Source": "原始碼",
     "Show only changed files": "只顯示有變更的文件",
     "Invalid YAML, skipped": "YAML 格式有誤，已略過",
@@ -701,7 +1205,6 @@ const LANG_DATA = {
     "Remove duplicate tags": "去除重複標籤",
     "Find similar tags and merge or delete them": "找出相似的標籤並合併或刪除",
     "Search tags and their notes…": "搜索標籤與註釋…",
-    "No.": "編號",
     "Status": "狀態",
     "Tag name": "標籤名稱",
     "Tag note": "標籤註釋",
@@ -725,7 +1228,6 @@ const LANG_DATA = {
     "Copy tag names with #": "複製加#的標籤名稱",
       "Exit selection mode": "取消選取狀態",
     "Enter selection mode": "進入選取狀態",
-    "Select all": "全選",
     "Merge tags…": "合併標籤…",
     "Delete tags…": "刪除標籤…",
     "Lock / unlock": "上鎖／解鎖",
@@ -790,7 +1292,6 @@ const LANG_DATA = {
     "How included tags are matched": "包含標籤的比對方式",
     "Must contain all selected tags": "必須包含所有選取的標籤",
     "Contains any selected tag": "包含任一選取的標籤",
-    "Move": "移動",
     "Move files by YAML ({0} files)": "根據 YAML 移動文件（{0} 個文件）",
     "Add conditions to filter files (all conditions must match). Date and date + time properties can use a range.": "加入條件來篩選文件（所有條件需同時符合）。日期與日期＋時間類型的屬性可以使用範圍。",
     "+ Add condition": "＋ 添加條件",
@@ -807,15 +1308,11 @@ const LANG_DATA = {
     "Up one level": "上一層",
     "\"Cross-level move\" is off; cannot move to another level": "「跨層級移動」已關閉，無法移到其他層級",
     "Path copied": "已複製路徑",
-    "Copy path": "複製路徑",
     "Selection mode ({0} selected)": "選取模式（已選 {0}）",
     "Done": "結束選取",
     "Temp · {0}": "臨時 · {0}",
     "Pin to top": "置頂",
     "Bookmarked": "已加入書籤",
-    "{0} files": "{0} 檔",
-    "{0} folders": "{0} 夾",
-    "Open": "開啟",
     "Rename temporary folder": "重新命名臨時文件夾",
     "Create temporary folder": "創建臨時文件夾",
     "Delete temporary folder (shortcuts move back to top level)": "刪除臨時文件夾（捷徑移回頂層）",
@@ -863,7 +1360,6 @@ const LANG_DATA = {
     "Show file manager only": "只顯示文件管理",
     "Show focus zone only": "只顯示專注區",
     "Show both": "兩者同時顯示",
-    "Cycle view (File manager → Focus zone → Both)": "切換顯示（文件管理 → 專注區 → 兩者）",
     "Open tag manager in a tab": "在分頁開啟標籤管理",
     "Open property manager in a tab": "在分頁開啟屬性管理",
     "Show tag manager in the left area": "在左側區域顯示標籤管理",
@@ -898,7 +1394,6 @@ const LANG_DATA = {
     "The name contains invalid characters": "名稱含有不合法字元",
     "Delete {0} items? (moved to trash per Obsidian settings)": "確定刪除 {0} 個項目？（依 Obsidian 設定移到垃圾桶）",
     "Delete failed: ": "刪除失敗：",
-    "Canvas": "畫布",
     "Excalidraw plugin not found; make sure it is enabled": "找不到 Excalidraw 插件，請確認已啟用",
     "Failed to create Excalidraw: ": "建立 Excalidraw 失敗：",
     "This file is excluded (hidden); show excluded files first": "此文件已被排除（隱藏），請先顯示被排除的文件",
@@ -929,7 +1424,6 @@ const LANG_DATA = {
     "Remove from focus zone ({0})": "從專注區移除（{0}）",
     "Move to temporary folder…": "移到臨時文件夾…",
     "Move out of temporary folder": "移出臨時文件夾",
-    "Copy": "複製",
     "Cut": "剪下",
     "Paste": "貼上",
     "Add / remove bookmark": "加入／移除書籤",
@@ -943,7 +1437,6 @@ const LANG_DATA = {
     "Move files by tags…": "根據標籤移動文件…",
     "Move files by YAML…": "根據 YAML 移動文件…",
     "Appearance (icon / color)…": "外觀（圖示／顏色）…",
-    "Unpin": "取消置頂",
     "Move down one level (into the previous folder)": "移到下一層（放入上一個文件夾）",
     "Hide / unhide (exclude)": "隱藏／取消隱藏（排除）",
     "Unhide (remove exclusion)": "取消隱藏（移出排除）",
@@ -962,8 +1455,6 @@ const LANG_DATA = {
     "Only shortcuts inside a focus zone can be moved": "只能移動專注區裡的捷徑",
     "Rename focus zone": "重新命名專注區",
     "Delete focus zone \"{0}\"? (real files are not deleted)": "確定刪除專注區「{0}」？（不會刪除實際文件）",
-    "Move left": "左移",
-    "Move right": "右移",
     "Delete focus zone": "刪除專注區",
     "Added to \"{0}\"{1}": "已加入「{0}」{1}",
     "Language": "語言",
@@ -1033,7 +1524,6 @@ const LANG_DATA = {
     "Two clicks closer than this count as a double-click (rename). When the previous option is off, opening a file by single click is delayed by this long": "兩次點擊間隔小於此值視為雙擊（重新命名）。未啟用上一項時，單擊開啟文件會延遲這麼久",
     "Folder scope when dragging into a focus zone": "拖動到專注區時的文件夾範圍",
     "Include all sublevels": "包含所有子層",
-    "Leave empty to use the theme's accent color. Accepts color names, RGB or HEX": "留空 = 使用主題的強調色。可填顏色名稱、RGB、HEX",
     "Follow theme": "跟隨主題",
     "Reset (follow theme)": "重置（跟隨主題）",
     "Locate new items": "新增項目後定位到該項目",
@@ -1061,16 +1551,16 @@ const LANG_DATA = {
     "Folders: show subfolder count": "文件夾：顯示子文件夾數量",
     "Counts include all sublevels (recursive)": "數量包含所有子層（遞迴）",
     "When off, only the current level is counted": "關閉時只計算當前層級",
-    "Extensions counted as files": "計入文件數量的副檔名",
+    "Extensions counted as files": "計入文件數量的擴展名",
     "Comma-separated, e.g. md,png,pdf; use * for all": "以逗號分隔，例如 md,png,pdf；填 * 代表全部",
-    "Files: show extension": "文件：顯示副檔名",
+    "Files: show extension": "文件：顯示擴展名",
     "Files: show created time": "文件：顯示創建時間",
     "Files: show size": "文件：顯示大小",
     "File info position": "文件資訊顯示位置",
-    "Where the extension, created time, size and folder counts are placed": "副檔名、創建時間、大小、文件夾數量的擺放方式",
+    "Where the extension, created time, size and folder counts are placed": "擴展名、創建時間、大小、文件夾數量的擺放方式",
     "All after the file name": "全部顯示在文件名稱後面",
     "All below the file name (.md date size)": "全部顯示在文件名稱下方（.md 日期 大小）",
-    "Extension after the name; created time and size below": "副檔名在名稱後面，創建時間與大小在下方",
+    "Extension after the name; created time and size below": "擴展名在名稱後面，創建時間與大小在下方",
     "Size format": "大小顯示方式",
     "Default: automatic unit (B / KB / MB…). Custom: choose the unit, decimals and base": "預設：自動選擇單位（B／KB／MB…）。自訂：指定單位、小數位數與進位基數",
     "Custom": "自訂",
@@ -1118,9 +1608,6 @@ const LANG_DATA = {
     "Close the sidebar when tapping the content": "點擊內容區時自動收起側邊欄",
     "Export attachments": "匯出附件",
     "Images, videos and audio files used in the notes. Turn off to leave them out of the exported HTML": "筆記裡用到的圖片、影片與音頻。關閉後，匯出的 HTML 不會包含它們",
-    "Images": "圖片",
-    "Videos": "影片",
-    "Audio": "音頻",
     "Embed local attachments": "嵌入本機附件",
     "Convert local attachments (in the vault, external paths, network shares, WebDAV and LAN servers) to base64 so the HTML works on its own. Public web (http/https) links are left as they are": "把本機附件（庫內、外部路徑、網路磁碟、WebDAV 與區網伺服器）轉成 base64，HTML 就能單獨使用；一般網頁（http/https）連結維持原樣",
     "Keep links to attachments": "保留附件連結",
@@ -1176,7 +1663,7 @@ const LANG_DATA = {
     "Export / import path": "匯出／匯入路徑",
     "Relative path = a file in the vault; on desktop you can also enter a full path (e.g. D:\\\\styles\\\\guide.json). Folders are created automatically on export": "相對路徑 = 庫內的文件；桌面版也可填完整路徑（例如 D:\\styles\\guide.json）。匯出時會自動建立文件夾",
     "Export / import": "匯出／匯入",
-    "\"Export template reference\" writes guide-style-templates.json to the same folder, containing all built-in templates, as a reference for custom styles": "「匯出範本參考」會在同一個文件夾寫出 guide-style-templates.json，內含所有內建範本，可當作自訂樣式的參考檔",
+    "\"Export template reference\" writes guide-style-templates.json to the same folder, containing all built-in templates, as a reference for custom styles": "「匯出範本參考」會在同一個文件夾寫出 guide-style-templates.json，內含所有內建範本，可當作自訂樣式的參考文件",
     "Export current style": "匯出目前樣式",
     "Export template reference": "匯出範本參考",
     "Manage imported styles": "管理匯入的樣式",
@@ -1207,7 +1694,7 @@ const LANG_DATA = {
     "Folder icon": "文件夾圖示",
     "Folder icon (expanded)": "文件夾圖示（展開時）",
     "File icon": "文件圖示",
-    "File icons by extension": "依副檔名指定文件圖示",
+    "File icons by extension": "依擴展名指定文件圖示",
     "Restore default icons": "還原預設圖示",
     "Hotkeys": "快捷鍵",
     "View-mode hotkeys": "顯示模式快捷鍵",
@@ -1217,7 +1704,6 @@ const LANG_DATA = {
     "Open-file markers": "開啟標記",
     "Symbol / icon name / emoji": "符號 / 圖示名稱 / emoji",
     "Reset symbol": "重置符號",
-    "Color": "顏色",
     "Reset color": "重置顏色",
     "Currently displayed file": "目前顯示中的文件",
     "A file whose tab is in the foreground and visible on screen (default: dot). The first box takes a symbol, Lucide icon name or emoji (pick an icon with the button on the right); the second takes a color (red, 255,0,0 and #FF0000 all work)": "分頁在前景、畫面上看得到的文件（預設圓點）。第一格填符號、Lucide 圖示名稱或 emoji（右側可選圖示），第二格填顏色（紅色、red、255,0,0、#FF0000 都可以）",
@@ -1254,7 +1740,6 @@ const LANG_DATA = {
     "Copy names": "複製名稱",
     "Copied {0} names": "已複製 {0} 個名稱",
     "Not in any category": "未分類（排除已有文件夾分類）",
-    "Copied": "已複製",
     "Separator": "分隔線",
     "Change icon": "更換圖示",
     "Reset icon": "重設圖示",
@@ -1294,7 +1779,6 @@ const LANG_DATA = {
     "Destination folder": "目標文件夾",
     "Defaults to the current folder; type or pick another path to move the items there": "預設是目前所在的文件夾；也可以輸入或選擇其他路徑，把項目移到那裡",
     "Reference item": "參考項目（放在它的上方或下方）",
-    "Position": "位置",
     "Above the item": "放在該項目之上",
     "Below the item": "放在該項目之下",
     "This folder does not exist yet": "這個文件夾還不存在",
@@ -1313,8 +1797,7 @@ const LANG_DATA = {
     "Character N": "第 N 個字符",
     "To character M": "到第 M 個字符",
     "Count from the end": "從結尾開始計算",
-    "Format": "格式",
-    "Tokens: {n} number, {a} / {A} letters, {name} current name, {i} order, {time} time, {folder} folder name, {ext} extension. For groups: {n1} {n2} {a1} {A1} {a2} {A2}": "可用標記：{n} 編號、{a}／{A} 字母、{name} 目前名稱、{i} 順序、{time} 時間、{folder} 文件夾名、{ext} 副檔名；分組用：{n1} {n2} {a1} {A1} {a2} {A2}",
+    "Tokens: {n} number, {a} / {A} letters, {name} current name, {i} order, {time} time, {folder} folder name, {ext} extension. For groups: {n1} {n2} {a1} {A1} {a2} {A2}": "可用標記：{n} 編號、{a}／{A} 字母、{name} 目前名稱、{i} 順序、{time} 時間、{folder} 文件夾名、{ext} 擴展名；分組用：{n1} {n2} {a1} {A1} {a2} {A2}",
     "Insert token": "插入標記",
     "Replace the whole name": "取代整個名稱",
     "At the start": "開頭",
@@ -1332,7 +1815,6 @@ const LANG_DATA = {
     "Cycle: then skip M": "循環：然後跳過 M 個",
     "Group size": "分組大小",
     "Splits the order into groups. For example size 3 with {A2}{n1} gives A1 A2 A3 B1 B2 B3…": "把順序分成一組一組。例如大小 3、格式 {A2}{n1} 會得到 A1 A2 A3 B1 B2 B3…",
-    "Time": "時間",
     "Time format": "時間格式",
     "YYYY year, MM month, DD day, HH hour, mm minute, ss second, ddd weekday, WW week number": "YYYY 年、MM 月、DD 日、HH 時、mm 分、ss 秒、ddd 星期、WW 第幾週",
     "Time source": "時間來源",
@@ -1353,7 +1835,6 @@ const LANG_DATA = {
     "Capitalize the first letter": "首字母大寫（其餘小寫）",
     "Capitalize Each Word": "每個單字首字母大寫",
     "sWAP cASE": "大小寫互換",
-    "Action": "操作",
     "Replace": "取代",
     "Delete characters": "刪除字符",
     "Move a string": "移動字符串",
@@ -1519,7 +2000,6 @@ const LANG_DATA = {
     "Cycle: the toolbar buttons switch between five layouts. Custom areas: two areas (left and right), each with a drop-down at its top to choose its content (file manager, focus zone, tag manager, property manager …)": "循環：工具列按鈕在五種版面之間切換。自訂義區：固定兩個區（左、右），各自上方有選項，可選擇文件管理、專注區、標籤管理、屬性管理…等",
     "Second file manager": "第二個文件管理",
     "Folder tree (for the file list)": "文件夾樹（搭配文件列表）",
-    "Pinned": "置頂",
     "Bookmarks": "書籤",
     "(No folders)": "（沒有文件夾）",
     "(This folder has no files)": "（這個文件夾沒有文件）",
@@ -1533,9 +2013,526 @@ const LANG_DATA = {
     "Follow the theme: the theme (or Obsidian) draws the indentation and the lines, exactly like the built-in file explorer. Plugin style: the plugin draws them with the settings below. None: no lines": "跟隨主題：縮排與線條由主題（或 Obsidian）繪製，跟 Obsidian 內建的文件管理完全一樣。插件樣式：由插件依下面的設定繪製。無：不顯示線條",
     "Follow the theme (default)": "跟隨主題（預設）",
     "Plugin style (use the settings below)": "插件樣式（使用下面的設定）",
-    "None": "無"
   },
   "zh-CN": {
+    "Columns: show and position…": "栏位显示与位置…",
+    "Tick the columns to show. Drag a row, or use the arrows, to change the order.": "勾选要显示的栏位；拖拽整行或用箭头可以调整顺序。",
+    "Always shown": "必须显示",
+    "Show the notes that use this file": "显示引用这个文件的笔记",
+    "Every QR code is saved here, so they are easy to find. Created if it does not exist. Empty = the vault root": "所有 QR code 都会存到这里，方便查找。文件夹不存在时会自动创建。留空＝库根目录",
+    "Choose folder…": "选择文件夹…",
+    "Pick a folder": "选择文件夹",
+    "Vault root": "库根目录",
+    "Will be saved in: {0}": "将保存到：{0}",
+    "Check scanning": "扫描检查",
+    "Read a QR code from a picture": "从图片读取 QR code",
+    "Choose a picture from your vault, upload one, or take a photo. The text inside the QR code is shown below.": "可以从库中选择图片、上传图片或直接拍照，QR code 里的内容会显示在下方。",
+    "Upload or take a photo…": "上传或拍照…",
+    "Paste an image": "粘贴图片",
+    "Pasted image": "粘贴的图片",
+    "There is no image in the clipboard": "剪贴板里没有图片",
+    "Could not paste: ": "无法粘贴：",
+    "Reading…": "读取中…",
+    "No QR code could be read from this picture. Try a sharper, closer picture where the whole code is visible and not covered. Artistic codes (photo or heavily styled) are often too hard for this reader.": "这张图片读不出 QR code。请换一张更清楚、更近、整个 QR code 都完整可见且没有被遮住的图片。艺术风格（照片或重度造型）的 QR code，这个读取器常常读不出来。",
+    "Copy text": "拷贝文本",
+    "Use as content": "用作内容",
+    "Open link": "打开链接",
+    "Checking…": "检查中…",
+    "The built-in reader reads it correctly.": "内置读取器可以正确读出。",
+    "It was read, but the text is different from what you entered.": "读得出来，但内容与你输入的不同。",
+    "The built-in reader could not read it. Phone cameras are usually stronger, but try more contrast, bigger dots or a fainter photo to be safe.": "内置读取器读不出来。手机相机通常比它强，但为了保险，建议提高对比、加大点，或把照片调淡。",
+    "Check failed: ": "检查失败：",
+    "Read a QR image": "读取 QR 图片",
+    "Read QR code from image": "读取图片中的 QR code",
+    "Custom QR code": "自定义 QR code",
+    "Copy image": "拷贝图片",
+    "Save to vault": "保存到库",
+    "Fill in the content to see the QR code": "填入内容后就会显示 QR code",
+    "The content is too long for a QR code. Shorten it or lower the error correction.": "内容太长，放不进 QR code。请缩短内容或降低容错等级。",
+    "Version {0} · {1}×{1} modules · {2} characters · error correction {3}": "版本 {0} · {1}×{1} 格 · {2} 个字符 · 容错等级 {3}",
+    "The quiet zone is less than 2 modules; some scanners may fail": "留白不足 2 格，部分扫描仪可能扫不出来",
+    "Low contrast between the dots and the background": "点与背景的对比太低",
+    "Light dots on a dark background are not read by some scanner apps": "深色背景配浅色点，有些扫描 App 读不到",
+    "A transparent background is only readable on a light surface": "透明背景只有放在浅色底上才读得到",
+    "Each dot is under 4 px. Use a larger size or shorter content": "每个点小于 4 px，请加大尺寸或缩短内容",
+    "A large logo may stop the code from scanning": "Logo 太大可能导致无法扫描",
+    "Could not read this image": "无法读取这张图片",
+    "An image is set": "已设置图片",
+    "No image chosen": "尚未选择图片",
+    "From the vault…": "从库中选择…",
+    "Upload…": "上传…",
+    "What is it for?": "用途",
+    "Website address": "网址",
+    "Network name (SSID)": "网络名称（SSID）",
+    "Security": "加密方式",
+    "Hidden network": "隐藏网络",
+    "Platform": "平台",
+    "Full URL": "完整网址",
+    "Phone number with country code": "含国码的电话号码",
+    "Username or ID": "用户名或 ID",
+    "Email address": "电子邮件地址",
+    "Subject": "主旨",
+    "Message": "消息",
+    "Phone number": "电话号码",
+    "Company": "公司",
+    "Job title": "职称",
+    "Address": "地址",
+    "Latitude": "纬度",
+    "Longitude": "经度",
+    "Opens this note in Obsidian when scanned (the vault must exist on the scanning device)": "扫描后会在 Obsidian 打开这则笔记（扫描的设备上必须有同名的库）",
+    "Preset style": "缺省样式",
+    "Colors, dot shapes and frames. Your image and logo are kept": "包含颜色、点的形状与外框，你设置的图片与 Logo 会保留",
+    "Choose a preset…": "选择缺省…",
+    "Save as preset…": "保存为缺省…",
+    "Name of the preset": "缺省名称",
+    "Delete a saved preset": "删除已保存的缺省",
+    "Dots": "点",
+    "Dot shape": "点的形状",
+    "Dot size": "点的大小",
+    "Smaller dots leave gaps; below about 0.7 some scanners struggle": "点越小空隙越大，低于约 0.7 时部分扫描仪会读不到",
+    "Dot color": "点的颜色",
+    "Gradient": "渐变",
+    "Gradient end color": "渐变结束色",
+    "Gradient angle": "渐变角度",
+    "Transparent background": "透明背景",
+    "Saved PNG / SVG has no background": "保存的 PNG / SVG 没有背景",
+    "Corner markers (eyes)": "角落定位点（眼睛）",
+    "Outer shape": "外框形状",
+    "Center shape": "中心形状",
+    "Separate eye colors": "定位点使用独立颜色",
+    "Use other colors for the three corner markers": "三个角落定位点使用不同的颜色",
+    "Outer color": "外框颜色",
+    "Center color": "中心颜色",
+    "Background image": "背景图片",
+    "How the image is used": "图片的使用方式",
+    "Dot-matrix: small dots over the picture (like a halftone). Faded: the picture behind normal dots": "点阵：在图片上以小点呈现（类似半色调）。淡化：图片放在一般的点后面",
+    "Dot size on the photo": "图片上的点大小",
+    "Bigger dots scan more easily but hide more of the picture": "点越大越容易扫描，但会遮住更多图片",
+    "Fade the picture": "淡化图片",
+    "Higher = lighter picture, easier to scan": "越高图片越淡，越容易扫描",
+    "Tip: choose error correction H in the Size and output tab for photo backgrounds": "提示：使用图片背景时，请到「尺寸与输出」分页把容错等级设为 H",
+    "Logo in the center": "中央 Logo",
+    "Logo": "Logo",
+    "Logo size": "Logo 大小",
+    "Percent of the code. Keep it at or below 25%": "占 QR code 的比例，建议不超过 25%",
+    "Logo backing": "Logo 底板",
+    "Backing color": "底板颜色",
+    "Frame": "外框",
+    "Frame color": "外框颜色",
+    "Frame thickness": "外框粗细",
+    "Label": "标签",
+    "Text under the code, e.g. SCAN ME. Empty = no label": "显示在 QR code 下方的文本，例如 SCAN ME。留空＝不显示",
+    "Label color": "标签颜色",
+    "Same as the frame color unless you change it": "不修改的话与外框颜色相同",
+    "Pixels of the saved image. SVG is always sharp at any size": "保存图片的像素大小。SVG 放大到任何尺寸都清晰",
+    "Quiet zone (modules)": "留白（格数）",
+    "Empty border around the code. Scanners need at least 2": "QR code 四周的空白边，扫描仪至少需要 2 格",
+    "Error correction": "容错等级",
+    "Higher levels survive damage, logos and photos but make denser codes. Automatic picks for you": "等级越高，越能承受破损、Logo 与图片，但图案会更密。自动＝由程序决定",
+    "PNG and SVG": "PNG 与 SVG",
+    "Without extension. An existing file is never overwritten": "不含扩展名。不会覆盖已存在的文档",
+    "Insert into the current note": "插入到目前的笔记",
+    "Adds an embed link at the cursor after saving": "保存后在光标位置加入内嵌链接",
+    "Choose a background image in the Image and logo tab to use this style": "请先到「图片与 Logo」分页选择背景图片，才能使用这个样式",
+    "Could not copy the image: ": "无法拷贝图片：",
+    "Could not save: ": "无法保存：",
+    "Edit audio: {0}": "编辑音频：{0}",
+    "Reading the audio…": "正在读取音频…",
+    "0 = until the end. Only the preview is limited; the export is complete": "0＝到结尾。只限制预览，导出仍是完整内容",
+    "from (s)": "从（秒）",
+    "ffmpeg could not read this file as audio": "ffmpeg 无法把这个文档当作音频读取",
+    "mono": "单声道",
+    "stereo": "立体声",
+    "That would remove everything": "这样会把全部内容都删掉",
+    "Choose an audio file": "选择音频文档",
+    "Drag on the waveform to select, or type a time (seconds or mm:ss)": "在波形上拖动选取，或输入时间（秒数或 mm:ss）",
+    "Set start from the player": "用播放位置设为开始",
+    "Set end from the player": "用播放位置设为结束",
+    "Select a range first (the end must be after the start)": "请先选取范围（结束时间必须在开始之后）",
+    "Everything works on the original timeline. The list below shows what will be kept, in order": "所有操作都以原始音频的时间轴为准。下方清单是最后会保留的片段与顺序",
+    "Keep only the selection": "只保留选取范围",
+    "Delete the selection": "删除选取范围",
+    "Split at the player": "在播放位置拆分",
+    "Segments to keep": "保留的片段",
+    "Smooth the joins": "平滑接合处",
+    "A very short fade at each cut so there are no clicks": "每个切点加极短的淡入淡出，避免出现喀声",
+    "Trim the silence": "裁掉静音",
+    "Trim silence at the start": "裁掉开头的静音",
+    "Trim silence at the end": "裁掉结尾的静音",
+    "Silence threshold (dB)": "静音门槛（dB）",
+    "Sound quieter than this counts as silence": "比这个更小声的部分视为静音",
+    "(this audio, with the edits of the other tabs)": "（这段音频，含其他分页的编辑）",
+    "Audio files to append": "要接在后面的音频",
+    "They follow this audio in the listed order": "依列表顺序接在这段音频之后",
+    "Crossfade (seconds)": "交叉淡化（秒）",
+    "0 = join them directly": "0＝直接接起来",
+    "Level": "音量",
+    "0 = unchanged. +6 is about twice as loud, -6 about half": "0＝不变。+6 约为两倍大声，-6 约为一半",
+    "Normalize loudness": "响度标准化",
+    "Brings the whole audio to a standard loudness": "把整段音频调整到标准响度",
+    "Target loudness": "目标响度",
+    "Compressor": "压缩器",
+    "Evens out loud and quiet parts": "让大声与小声的部分更平均",
+    "Threshold (dB)": "门槛（dB）",
+    "Ratio": "压缩比",
+    "Limiter": "限幅器",
+    "Stops peaks from clipping": "避免音量尖峰爆音",
+    "Volume automation": "音量自动化",
+    "at": "在",
+    "volume (dB)": "音量（dB）",
+    "Volume points": "音量控制点",
+    "The volume moves smoothly from point to point, on the timeline of the finished audio": "音量会在控制点之间平顺变化，时间以完成后的音频为准",
+    "Add a point at the player": "在播放位置加一个点",
+    "Fade out ends: -20 dB": "结尾渐弱：-20 dB",
+    "Quick settings": "快速设置",
+    "Starting points. You can fine-tune everything below": "作为起点，下方所有项目都可以再微调",
+    "Background noise and hiss": "背景杂音与嘶嘶声",
+    "Noise reduction (dB)": "降噪强度（dB）",
+    "0 = off. Start around 10–15; very high values make voices sound watery": "0＝关闭。建议从 10–15 开始，太高会让人声变得像在水里",
+    "Noise floor (dB)": "底噪音量（dB）",
+    "About how loud the background noise is. Quieter noise = lower value": "背景杂音大约有多大声。杂音越小声，数值越低",
+    "Follow changing noise": "追踪变动的杂音",
+    "Lets the noise estimate adapt over time. Try it if the noise changes; it can also weaken the effect": "让杂音估计随时间调整。杂音会变动时可以试试，但也可能减弱效果",
+    "Cut high frequencies above (Hz)": "切掉高于此频率的声音（Hz）",
+    "Reduces hiss. 0 = off": "减少嘶嘶声。0＝关闭",
+    "Wind, rumble and electrical hum": "风声、低频轰隆声与电流声",
+    "Cut low frequencies below (Hz)": "切掉低于此频率的声音（Hz）",
+    "Reduces wind, rumble and handling noise. 0 = off; voices work well at 80–150": "减少风声、轰隆声与手持杂音。0＝关闭；人声建议 80–150",
+    "Electrical hum": "电流嗡嗡声",
+    "Removes the hum and its overtones": "移除嗡嗡声与它的倍频",
+    "Noise gate": "噪音闸门",
+    "Silence the quiet parts": "让小声的部分变静音",
+    "Mutes sound below the threshold, e.g. between sentences": "低于门槛的声音会被静音，例如句子之间的间隙",
+    "Main audio": "主音频",
+    "Mute the main audio": "主音频静音",
+    "Main audio volume (dB)": "主音频音量（dB）",
+    "Used when other tracks are mixed in": "混入其他音轨时使用",
+    "Other tracks": "其他音轨",
+    "No other tracks yet. Add a background music file or record a narration.": "目前没有其他音轨。可以添加背景音乐，或录制旁白。",
+    "Starts at (s)": "开始于（秒）",
+    "Fade in (s)": "淡入（秒）",
+    "Fade out (s)": "淡出（秒）",
+    "Use from": "使用从",
+    "Use until": "使用到",
+    "Loop to the end": "循环播放到结尾",
+    "Lower it under the main audio": "主音频出声时压低这轨",
+    "Mute": "静音",
+    "Add a track": "添加音轨",
+    "Background music, effects or narration, laid over the main audio": "背景音乐、音效或旁白，叠加在主音频上",
+    "Add audio…": "添加音频…",
+    "Record a narration": "录制旁白",
+    "Records from the microphone and adds it as a track": "用麦克风录音，并自动加成一条音轨",
+    "Stop recording": "停止录音",
+    "Start recording": "开始录音",
+    "The switch plays the main audio while you record, so you can speak along with it. Wear headphones to avoid an echo.": "开关打开时，录音期间会同步播放主音频，方便你对着它说话。请戴耳机，避免产生回音。",
+    "File size preset": "文档大小缺省",
+    "Pick a goal and the values below are filled in for you": "选一个目标，下方的设置会自动填好",
+    "Convert to": "转换成",
+    "The result is a new file; the original is kept": "结果会存成新文档，原文档保持不变",
+    "Sample rate": "采样率",
+    "Keep = same as the original": "保持＝与原本相同",
+    "Channels": "声道",
+    "Bit depth": "比特深度",
+    "Bitrate": "比特率",
+    "Higher = better quality and bigger file": "越高音质越好、文档越大",
+    "Recording is not available here": "这里无法录音",
+    "Could not open the microphone: ": "无法打开麦克风：",
+    "Could not save the recording: ": "无法保存录音：",
+    "Recording saved: {0}": "录音已保存：{0}",
+    "{0} segment(s), {1}": "{0} 个片段，共 {1}",
+    "Trim silence": "裁掉静音",
+    "Merge {0} file(s)": "合并 {0} 个文档",
+    "Noise reduction": "降噪",
+    "Normalize": "标准化",
+    "{0} extra track(s)": "{0} 条额外音轨",
+    "same rate": "相同采样率",
+    "A segment has an invalid start / end time": "有片段的开始／结束时间不正确",
+    "No audio selected": "没有选取音频",
+    "Audio editing is only available on desktop.": "编辑音频只能在桌面版使用。",
+    "Image and logo": "图片与 Logo",
+    "Frame and label": "外框与标签",
+    "Size and output": "尺寸与输出",
+    "Square": "方形",
+    "Rounded": "圆角",
+    "Round dots": "圆点",
+    "Diamonds": "菱形",
+    "Vertical bars": "直条",
+    "Octagon": "八角形",
+    "Plus": "十字",
+    "Don't use": "不使用",
+    "Dot-matrix over the photo": "在照片上用点阵呈现",
+    "Faded photo behind the code": "淡化照片放在后面",
+    "Rounded square": "圆角方形",
+    "L · 7%": "L · 7%",
+    "M · 15%": "M · 15%",
+    "Q · 25%": "Q · 25%",
+    "H · 30%": "H · 30%",
+    "Volume": "音量",
+    "Multitrack and recording": "多轨与录音",
+    "Format and quality": "格式与音质",
+    "No noise reduction": "不降噪",
+    "Light cleanup": "轻度清理",
+    "Voice cleanup": "人声清理",
+    "Reduce wind": "减少风声",
+    "Remove 50 Hz hum": "移除 50 Hz 嗡嗡声",
+    "Remove 60 Hz hum": "移除 60 Hz 嗡嗡声",
+    "Strong": "强力",
+    "Best quality · WAV 24-bit": "最佳音质 · WAV 24 比特",
+    "High quality · MP3 256 kbps": "高音质 · MP3 256 kbps",
+    "Balanced · MP3 128 kbps": "平衡 · MP3 128 kbps",
+    "Small · MP3 64 kbps mono": "小文件 · MP3 64 kbps 单声道",
+    "Voice memo · Opus 32 kbps mono": "语音备忘 · Opus 32 kbps 单声道",
+    "Mono": "单声道",
+    "Stereo": "立体声",
+    "−23 LUFS · broadcast": "−23 LUFS · 广播",
+    "−16 LUFS · podcast": "−16 LUFS · Podcast",
+    "−14 LUFS · streaming": "−14 LUFS · 串流平台",
+    "Classic black": "经典黑",
+    "Ocean blue": "海洋蓝",
+    "Blue gradient": "蓝色渐变",
+    "Sunset gradient": "夕阳渐变",
+    "Forest green": "森林绿",
+    "Brass (steampunk)": "黄铜（蒸气朋克）",
+    "Round badge": "圆形徽章",
+    "Card with label": "附标签的卡片",
+    "Photo dot-matrix": "照片点阵",
+    "Faded photo": "淡化照片",
+    "Website (URL)": "网站（URL）",
+    "Wi-Fi": "Wi-Fi",
+    "Social media": "社群媒体",
+    "Email": "电子邮件",
+    "Phone call": "拨打电话",
+    "SMS message": "短信",
+    "Contact card (vCard)": "联系人名片（vCard）",
+    "Obsidian note link": "Obsidian 笔记链接",
+    "Edit audio": "编辑音频",
+    "Custom QR code…": "自定义 QR code…",
+    "50 Hz (Europe, China)": "50 Hz（欧洲、中国）",
+    "60 Hz (Taiwan, North America)": "60 Hz（台湾、北美）",
+    "Convert and preview": "转化并预览",
+    "Preview of the converted result": "转化后的预览",
+    "Preview length (seconds)": "预览长度（秒）",
+    "0 = the whole range. Only the preview is limited; the export uses the full range": "0＝整段范围。只限制预览，导出时仍使用完整范围",
+    "Converted. Check the preview, then press Export.": "已转化。请先看预览，确认后再按“导出”。",
+    "The settings changed. Press Convert and preview again.": "设置已更改，请再按一次“转化并预览”。",
+    "Press Convert and preview to check the result before exporting.": "导出前请先按“转化并预览”确认结果。",
+    "Making the preview…": "正在制作预览…",
+    "Preview failed: ": "预览失败：",
+    "Edit video": "编辑视频",
+    "ffmpeg path (video editing)": "ffmpeg 路径（视频编辑）",
+    "Leave empty to find ffmpeg automatically (PATH and common install folders)": "留空则自动查找 ffmpeg（PATH 与常见安装位置）",
+    "Test": "测试",
+    "ffmpeg was not found": "找不到 ffmpeg",
+    "Font for video text": "视频文字字体",
+    "Path of a font file used when adding text to a video. Empty = a system font with Chinese / Japanese characters is picked automatically": "为视频添加文字时使用的字体文件路径。留空＝自动挑选系统中含中日文字的字体",
+    "Edit video: {0}": "编辑视频：{0}",
+    "Reading the video…": "正在读取视频…",
+    "(this format cannot be previewed here, but it can still be edited)": "（此格式无法在这里预览，但仍可编辑）",
+    "Show command": "显示指令",
+    "ffmpeg could not read this file as a video": "ffmpeg 无法把这个文档当作视频读取",
+    "Could not start ffmpeg: ": "无法启动 ffmpeg：",
+    "with audio": "有声音",
+    "no audio": "无声音",
+    "Video editing needs ffmpeg, but it was not found on this computer.": "编辑视频需要 ffmpeg，但在这台电脑上找不到。",
+    "Install ffmpeg (https://ffmpeg.org), then set its path in the plugin settings → Attachment manager. If it is in your PATH, leaving the path empty is enough.": "请先安装 ffmpeg（https://ffmpeg.org），再到插件设置 → 附件管理填入路径。如果它已在系统 PATH 中，路径留空即可。",
+    "Video editing is only available on desktop.": "编辑视频只能在桌面版使用。",
+    "Choose ffmpeg file…": "选择 ffmpeg 文档…",
+    "Trim": "裁剪",
+    "Seconds or mm:ss. Empty = from the beginning": "秒数或 mm:ss。留空＝从头开始",
+    "Empty = to the end": "留空＝到最后",
+    "Use the player position": "使用播放器目前的位置",
+    "Play or pause the video above, then press a button to copy its current time": "先播放或暂停上方视频，再按按钮带入目前时间",
+    "Set start": "设为开始",
+    "Set end": "设为结束",
+    "Fast cut (no re-encoding)": "快速剪裁（不重新编码）",
+    "Very fast and lossless, but cuts land on keyframes. Only used when nothing else in the other tabs needs re-encoding": "速度很快且无损，但剪裁点会落在关键帧上。只有其他分页都没有需要重新编码的处理时才会使用",
+    "Rotate and flip": "旋转与翻转",
+    "Flip horizontally": "水平翻转",
+    "Cut points": "切点",
+    "Times separated by commas, e.g. 01:30, 04:10": "以逗号分隔的时间，例如 01:30, 04:10",
+    "Seconds per part": "每段秒数",
+    "Number of parts": "段数",
+    "Fast split (no re-encoding)": "快速拆分（不重新编码）",
+    "Cuts land on keyframes. Turn off for exact cuts (slower)": "切点会落在关键帧上。关闭后可精准切割（较慢）",
+    "Split now": "立即拆分",
+    "Saves each part as its own file next to the original": "每一段会各自存成文档，放在原视频旁边",
+    "(this video)": "（这支视频）",
+    "Videos to append": "要接在后面的视频",
+    "They follow this video in the listed order. The first video decides the size and frame rate. Uses the quality set in the Export tab": "依列表顺序接在这支视频之后。以第一支视频的尺寸与帧率为准，画质使用「导出」分页的设置",
+    "Add video…": "添加视频…",
+    "Choose a video": "选择视频",
+    "Merge now": "立即合并",
+    "Resolution": "分辨率",
+    "The width follows the picture's aspect ratio": "宽度会依画面比例自动计算",
+    "Width (px)": "宽度（px）",
+    "Leave one empty to follow the aspect ratio": "其中一个留空则依画面比例计算",
+    "Height (px)": "高度（px）",
+    "When the ratio differs": "比例不同时",
+    "Crop the picture": "裁切画面",
+    "Original size: {0}×{1}": "原始尺寸：{0}×{1}",
+    "Left offset (X)": "左侧位移（X）",
+    "Top offset (Y)": "上方位移（Y）",
+    "Compress": "压缩",
+    "Quality (CRF)": "画质（CRF）",
+    "Lower = better quality and bigger file. About 18 is near lossless, 23 is the default, 30 is small": "越低画质越好、文档越大。约 18 接近无损，23 为缺省，30 则偏小",
+    "Encoding speed": "编码速度",
+    "Slower speeds make smaller files at the same quality": "速度越慢，同样画质下文档越小",
+    "Target file size (MB)": "目标文档大小（MB）",
+    "Optional. Picks a bitrate to reach about this size and overrides the quality above": "选填。会挑选比特率以接近此大小，并覆盖上方的画质设置",
+    "Video codec": "视频编码",
+    "H.265 is smaller but not playable everywhere": "H.265 较小，但不是所有设备都能播放",
+    "Convert the format": "格式转换",
+    "Container": "封装格式",
+    "The result is saved as a new file; the original is kept": "结果会存成新文档，原文档保持不变",
+    "Gamma": "伽玛",
+    "Reset adjustments": "重置调整",
+    "Sound": "声音",
+    "Remove the audio": "移除音频",
+    "The exported video has no sound": "导出的视频不会有声音",
+    "Volume (dB)": "音量（dB）",
+    "0 = unchanged, +6 is about twice as loud, -6 about half": "0＝不变，+6 约为两倍大声，-6 约为一半",
+    "Fade in (seconds)": "淡入（秒）",
+    "Fade out (seconds)": "淡出（秒）",
+    "Extract the audio": "提取音频",
+    "Audio format": "音频格式",
+    "Bitrate (kbps)": "比特率（kbps）",
+    "Ignored for WAV and FLAC": "WAV 与 FLAC 不适用",
+    "Extract audio": "提取音频",
+    "Uses the start / end of the Basics tab and the volume above": "会使用「基本操作」分页的开始／结束时间与上方的音量",
+    "Speed": "速度",
+    "Slow motion below 1×, fast forward above 1×. The pitch of the sound is kept": "低于 1× 为慢动作，高于 1× 为快转，声音的音高会保持不变",
+    "Custom speed": "自定义速度",
+    "A number between 0.25 and 8": "0.25 到 8 之间的数字",
+    "Subtitles": "字幕",
+    "Subtitle file": "字幕文档",
+    ".srt, .ass or .vtt in your vault": "库中的 .srt、.ass 或 .vtt",
+    "Choose a subtitle file": "选择字幕文档",
+    "Subtitle mode": "字幕方式",
+    "Burn in = part of the picture. Embed = a track you can switch off": "刻录＝直接成为画面的一部分；内嵌＝可以关闭的字幕轨",
+    "Add text": "添加文本",
+    "Font size": "字体大小",
+    "Dark background box": "深色底框",
+    "Margin (px)": "边距（px）",
+    "Show from": "开始显示",
+    "Optional. Time in the exported video": "选填。以导出后视频的时间计算",
+    "Show until": "显示到",
+    "Watermark image": "水印图片",
+    "A PNG with a transparent background works best": "使用透明背景的 PNG 效果最好",
+    "Choose an image": "选择图片",
+    "Size (% of the video width)": "大小（占视频宽度的 %）",
+    "Opacity (%)": "不透明度（%）",
+    "Audio codec": "音频编码",
+    "Frame rate (fps)": "帧率（fps）",
+    "Empty = same as the original": "留空＝与原视频相同",
+    "Video bitrate (kbps)": "视频比特率（kbps）",
+    "Optional. Overrides the quality (CRF) of the File tab": "选填。会覆盖「文件处理」分页的画质（CRF）",
+    "Audio bitrate (kbps)": "音频比特率（kbps）",
+    "Location": "位置",
+    "Created if it does not exist": "不存在时会自动创建",
+    "Added to the original name. Existing files are never overwritten": "加在原名称之后。不会覆盖已存在的文档",
+    "Trim {0} – {1}": "裁剪 {0} – {1}",
+    "end": "结尾",
+    "Rotate {0}°": "旋转 {0}°",
+    "Crop {0}×{1}": "裁切 {0}×{1}",
+    "Scale {0}": "缩放 {0}",
+    "Adjust picture": "画面调整",
+    "Filter: {0}": "滤镜：{0}",
+    "Remove audio": "移除音频",
+    "Volume {0} dB": "音量 {0} dB",
+    "Speed {0}×": "速度 {0}×",
+    "No changes yet": "尚未做任何修改",
+    "The start or end time is not valid": "开始或结束时间格式不正确",
+    "The start / end times are outside the video": "开始／结束时间超出视频范围",
+    "Saved {0} file(s): {1}": "已保存 {0} 个文档：{1}",
+    "Stopped": "已停止",
+    "ffmpeg failed: ": "ffmpeg 运行失败：",
+    "This video has no audio": "这支视频没有声音",
+    "The video length is unknown": "无法取得视频长度",
+    "Enter a number of seconds": "请输入秒数",
+    "A cut point is not valid": "有切点格式不正确或超出范围",
+    "Add at least one cut point": "请至少添加一个切点",
+    "Add at least one more video": "请至少再添加一支视频",
+    "Reading the videos…": "正在读取视频…",
+    "One of the files could not be read as a video": "其中一个文档无法当作视频读取",
+    "Some videos have no audio, so the merged video has no sound": "有些视频没有声音，因此合并后的视频也没有声音",
+    "ffmpeg command": "ffmpeg 指令",
+    "ffmpeg found": "已找到 ffmpeg",
+    "That file did not run as ffmpeg": "这个文档无法当作 ffmpeg 运行",
+    "No video selected": "没有选取视频",
+    "Basics": "基本操作",
+    "File": "文件处理",
+    "Picture": "画面调整",
+    "Playback": "播放效果",
+    "Times (cut points)": "依时间（切点）",
+    "Every N seconds": "每 N 秒",
+    "N equal parts": "平均分成 N 段",
+    "Keep the original size": "保持原尺寸",
+    "Preset height": "缺省高度",
+    "Custom width / height": "自定义宽度／高度",
+    "Fit inside (add black bars)": "完整放入（补黑边）",
+    "Fastest": "最快",
+    "Very fast": "很快",
+    "Fast": "快",
+    "Medium": "中等",
+    "Slow": "慢",
+    "Slowest": "最慢",
+    "Automatic": "自动",
+    "H.264": "H.264",
+    "H.265 (HEVC)": "H.265（HEVC）",
+    "VP9": "VP9",
+    "Black and white": "黑白",
+    "Sepia": "怀旧褐色",
+    "Vivid": "鲜艳",
+    "Warm": "暖色",
+    "Cool": "冷色",
+    "Sharpen": "锐化",
+    "Reduce noise": "降噪",
+    "Vignette": "暗角",
+    "Negative": "负片",
+    "Burn into the picture": "刻录到画面",
+    "Embed as a track": "内嵌为字幕轨",
+    "Copy (no re-encoding)": "拷贝（不重新编码）",
+    "AAC": "AAC",
+    "MP3": "MP3",
+    "Opus": "Opus",
+    "Next to the original": "与原视频同一个文件夹",
+    "A folder in the vault": "库中的指定文件夹",
+    "Top left": "左上",
+    "Top center": "上中",
+    "Top right": "右上",
+    "Middle left": "左中",
+    "Middle right": "右中",
+    "Bottom left": "左下",
+    "Bottom center": "下中",
+    "Bottom right": "右下",
+    "Extract": "提取",
+    "90° clockwise": "顺时针 90°",
+    "180°": "180°",
+    "90° counter-clockwise": "逆时针 90°",
+    "Swap files / names…": "文件／文件名交换…",
+    "Swap two files": "交换两个文件",
+    "Swap two folders": "交换两个文件夹",
+    "Swap the places and/or the names of the two items. Links in your notes are updated.": "交换两个项目的位置和／或名称，笔记中的链接会一并更新。",
+    "What to swap": "交换内容",
+    "Places = each item moves into the other's folder. Names = the two names are exchanged where they are.": "位置＝两个项目各自移到对方所在的文件夹；名称＝两个项目留在原处，只互换名称。",
+    "Places and names": "位置与名称都交换",
+    "Places only (files / folders)": "只交换文件（位置）",
+    "Names only": "只交换文件名",
+    "Keep each file's extension": "保留各自的扩展名",
+    "Only the part before the extension is swapped": "只交换扩展名以前的名称",
+    "Position in the manual order": "手动排序中的位置",
+    "Only matters when the sort mode is manual": "只在排序模式为手动时有作用",
+    "Automatic (names: keep own position; places: take the other's position)": "自动（换名称：留在原位；换位置：换到对方的位置）",
+    "Each item keeps its own position": "各自留在原本的位置",
+    "Each item takes the other's position": "各自换到对方的位置",
+    "Leave it to the plugin": "交给插件默认处理",
+    "The two items are nested inside each other": "两个项目互相包含（其中一个在另一个里面）",
+    "Both items must be checked": "两个项目必须同时勾选",
+    "Nothing would change with these settings": "按当前设置不会有任何改变",
+    "Converted. Press Apply to swap.": "已转化，按“应用”执行交换。",
+    "The preview is not converted yet. Press Convert to confirm it.": "预览尚未转化，请按“转化”确认。",
+    "Swapped \"{0}\" and \"{1}\"": "已交换“{0}”与“{1}”",
+    "Swap failed: ": "交换失败：",
     "Numbering (100, 200…)": "编号（100、200…）",
     "Replace characters": "替换字符",
     "File manager": "文件管理",
@@ -1585,7 +2582,6 @@ const LANG_DATA = {
     "All": "全部",
     "OK": "确定",
     "Please confirm": "请确认",
-    "Cancel": "取消",
     "Add to focus zone": "加入专注区",
     "+ New focus zone…": "＋ 新增专注区…",
     "New focus zone name": "新专注区名称",
@@ -1604,7 +2600,7 @@ const LANG_DATA = {
     "Zero-padding digits": "补零位数",
     "0 means no padding": "0 代表不补零",
     "Name list": "名称列表",
-    "One name per line, applied in order to the files below (extensions are kept). Paste directly or import a text file": "每行一个名称，依序应用到下面的文件（扩展名会保留）。可直接粘贴，或导入文字档",
+    "One name per line, applied in order to the files below (extensions are kept). Paste directly or import a text file": "每行一个名称，依序应用到下面的文件（扩展名会保留）。可直接粘贴，或导入文本文件",
     "Import list…": "导入名单…",
     "Find": "查找",
     "Replace with": "替换为",
@@ -1621,8 +2617,6 @@ const LANG_DATA = {
     "The list has {0} names but only {1} items: the extra {2} names will not be used (you can ignore this warning)": "名单有 {0} 个名称，但只有 {1} 个项目：多出的 {2} 个名称不会使用（可忽略此提示）",
     "The list has only {0} names but there are {1} items: the last {2} items keep their original names (you can ignore this warning)": "名单只有 {0} 个名称，但有 {1} 个项目：后面 {2} 个项目会维持原名（可忽略此提示）",
     "Drag to reorder": "拖动调整顺序",
-    "Move up": "往上",
-    "Move down": "往下",
     "Renamed {0} items": "已重命名 {0} 个项目",
     "Rename failed: ": "重命名失败：",
     "Choose icon": "选择图标",
@@ -1638,13 +2632,11 @@ const LANG_DATA = {
     "Icon": "图标",
     "Icon name / emoji": "图标名称 / emoji",
     "Text color": "文字颜色",
-    "Background color": "背景颜色",
     "Background opacity": "背景透明度",
     "100 = opaque; lower values are more transparent": "100 = 不透明；数值越小越透明",
     "Clear appearance": "清除外观",
     "Properties": "属性",
     "Name": "名称",
-    "Path": "路径",
     "Type": "类型",
     "Extension": "扩展名",
     "Size": "大小",
@@ -1690,15 +2682,14 @@ const LANG_DATA = {
     "Sort order": "排序方式",
     "Ascending (A → Z)": "升序（A → Z）",
     "Descending (Z → A)": "降序（Z → A）",
-    "Custom order": "自订顺序",
-    "Custom property order": "自订属性顺序",
+    "Custom order": "自定义顺序",
+    "Custom property order": "自定义属性顺序",
     "Drag the ⋮⋮ handle or use ↑ ↓ to reorder; properties higher in the list come first": "拖动左边的 ⋮⋮ 或按 ↑ ↓ 调整顺序；排在上面的属性会先出现",
     "Property name": "属性名称",
     "One property name per line; you can also write \"name=value\" to set the value directly": "每行一个属性名称；也可以写成「名称=值」直接指定值",
     "Leave empty = all list properties": "留空 = 全部列表属性",
     "Value type": "值的类型",
     "Auto-detect": "自动判断",
-    "Text": "文字",
     "List (comma-separated)": "列表（以逗号分隔）",
     "Number": "数字",
     "Checkbox (true / false)": "复选框（true／false）",
@@ -1755,7 +2746,6 @@ const LANG_DATA = {
     "No operations yet. Fill in the form above and press \"Convert\".": "尚未新增任何操作。填写上面的表单后按「转换」。",
     "Edit this operation": "编辑此操作",
     "Remove this operation": "移除此操作",
-    "Preview": "预览",
     "Source": "原始码",
     "Show only changed files": "只显示有变更的文件",
     "Invalid YAML, skipped": "YAML 格式有误，已略过",
@@ -1783,7 +2773,6 @@ const LANG_DATA = {
     "Remove duplicate tags": "去除重复标签",
     "Find similar tags and merge or delete them": "找出相似的标签并合并或删除",
     "Search tags and their notes…": "搜索标签与注释…",
-    "No.": "编号",
     "Status": "状态",
     "Tag name": "标签名称",
     "Tag note": "标签注释",
@@ -1807,7 +2796,6 @@ const LANG_DATA = {
     "Copy tag names with #": "复制加#的标签名称",
       "Exit selection mode": "取消选取状态",
     "Enter selection mode": "进入选取状态",
-    "Select all": "全选",
     "Merge tags…": "合并标签…",
     "Delete tags…": "删除标签…",
     "Lock / unlock": "上锁／解锁",
@@ -1872,7 +2860,6 @@ const LANG_DATA = {
     "How included tags are matched": "包含标签的比对方式",
     "Must contain all selected tags": "必须包含所有选取的标签",
     "Contains any selected tag": "包含任一选取的标签",
-    "Move": "移动",
     "Move files by YAML ({0} files)": "根据 YAML 移动文件（{0} 个文件）",
     "Add conditions to filter files (all conditions must match). Date and date + time properties can use a range.": "加入条件来筛选文件（所有条件需同时符合）。日期与日期＋时间类型的属性可以使用范围。",
     "+ Add condition": "＋ 新增条件",
@@ -1889,15 +2876,12 @@ const LANG_DATA = {
     "Up one level": "上一层",
     "\"Cross-level move\" is off; cannot move to another level": "「跨层级移动」已关闭，无法移到其他层级",
     "Path copied": "已复制路径",
-    "Copy path": "复制路径",
     "Selection mode ({0} selected)": "选取模式（已选 {0}）",
     "Done": "结束选取",
     "Temp · {0}": "临时 · {0}",
     "Pin to top": "置顶",
     "Bookmarked": "已加入书签",
-    "{0} files": "{0} 个文件",
     "{0} folders": "{0} 个文件夹",
-    "Open": "打开",
     "Rename temporary folder": "重命名临时文件夹",
     "Create temporary folder": "创建临时文件夹",
     "Delete temporary folder (shortcuts move back to top level)": "删除临时文件夹（快捷方式移回顶层）",
@@ -1921,7 +2905,7 @@ const LANG_DATA = {
     "Select files/folders on the left, then right-click \"Add to focus zone\"": "在左侧选取文件／文件夹，右键「加入专注区」",
     "Right-click here to create a focus zone": "在此处按右键，新增一个专注区",
     "Reset manual order…": "重置手动排序…",
-    "Reset the manual order? All manual ordering records will be cleared.": "确定要重置手动排序吗？所有手动排序纪录将被清除。",
+    "Reset the manual order? All manual ordering records will be cleared.": "确定要重置手动排序吗？所有手动排序记录将被清除。",
     "Refresh": "刷新",
     "Plugin settings": "插件设置",
     "Open plugin settings": "打开插件设置",
@@ -1945,7 +2929,6 @@ const LANG_DATA = {
     "Show file manager only": "只显示文件管理",
     "Show focus zone only": "只显示专注区",
     "Show both": "两者同时显示",
-    "Cycle view (File manager → Focus zone → Both)": "切换显示（文件管理 → 专注区 → 两者）",
     "Open tag manager in a tab": "在标签页打开标签管理",
     "Open property manager in a tab": "在标签页打开属性管理",
     "Show tag manager in the left area": "在左侧区域显示标签管理",
@@ -1980,7 +2963,6 @@ const LANG_DATA = {
     "The name contains invalid characters": "名称含有不合法字元",
     "Delete {0} items? (moved to trash per Obsidian settings)": "确定删除 {0} 个项目？（依 Obsidian 设置移到回收站）",
     "Delete failed: ": "删除失败：",
-    "Canvas": "画布",
     "Excalidraw plugin not found; make sure it is enabled": "找不到 Excalidraw 插件，请确认已启用",
     "Failed to create Excalidraw: ": "创建 Excalidraw 失败：",
     "This file is excluded (hidden); show excluded files first": "此文件已被排除（隐藏），请先显示被排除的文件",
@@ -2011,7 +2993,6 @@ const LANG_DATA = {
     "Remove from focus zone ({0})": "从专注区移除（{0}）",
     "Move to temporary folder…": "移到临时文件夹…",
     "Move out of temporary folder": "移出临时文件夹",
-    "Copy": "复制",
     "Cut": "剪切",
     "Paste": "粘贴",
     "Add / remove bookmark": "加入／移除书签",
@@ -2025,7 +3006,6 @@ const LANG_DATA = {
     "Move files by tags…": "根据标签移动文件…",
     "Move files by YAML…": "根据 YAML 移动文件…",
     "Appearance (icon / color)…": "外观（图标／颜色）…",
-    "Unpin": "取消置顶",
     "Move down one level (into the previous folder)": "移到下一层（放入上一个文件夹）",
     "Hide / unhide (exclude)": "隐藏／取消隐藏（排除）",
     "Unhide (remove exclusion)": "取消隐藏（移出排除）",
@@ -2036,7 +3016,7 @@ const LANG_DATA = {
     "The core Search plugin is not available": "找不到可用的核心插件「搜索」",
     "Search condition added ({0} in total)": "已加入搜索条件（共 {0} 个）",
     "There is no folder above to move it into": "上方没有可放入的文件夹",
-    "This version of Obsidian does not support setting property types from a plugin": "此版本的 Obsidian 不支援从插件设置属性类型",
+    "This version of Obsidian does not support setting property types from a plugin": "此版本的 Obsidian 不支持从插件设置属性类型",
     "Set the type of {0} properties": "已设置 {0} 个属性的类型",
     "Folder not found": "找不到该文件夹",
     "Please create a focus zone first": "请先新增专注区",
@@ -2044,8 +3024,6 @@ const LANG_DATA = {
     "Only shortcuts inside a focus zone can be moved": "只能移动专注区里的快捷方式",
     "Rename focus zone": "重命名专注区",
     "Delete focus zone \"{0}\"? (real files are not deleted)": "确定删除专注区「{0}」？（不会删除实际文件）",
-    "Move left": "左移",
-    "Move right": "右移",
     "Delete focus zone": "删除专注区",
     "Added to \"{0}\"{1}": "已加入「{0}」{1}",
     "Language": "语言",
@@ -2065,7 +3043,7 @@ const LANG_DATA = {
     "Default: tree (expandable subfolders). Explorer: path bar on top, one level at a time, click a folder to enter it (focus zones are unaffected)": "默认：树状（可展开子文件夹）。电脑式：上方显示路径，一次只显示一层，点文件夹进入下一层（专注区不受影响）",
     "Default (tree)": "默认（树状）",
     "Explorer (level by level)": "电脑式（逐层进入）",
-    "You can also switch with the sort button on the toolbar. For time-based sorting, a folder uses the time of the newest (modified) or oldest (created) file inside it": "也可以用工具列的排序按钮切换。时间排序时，文件夹以其内容中最新（编辑）或最旧（创建）的文件时间为准",
+    "You can also switch with the sort button on the toolbar. For time-based sorting, a folder uses the time of the newest (modified) or oldest (created) file inside it": "也可以用工具栏的排序按钮切换。时间排序时，文件夹以其内容中最新（编辑）或最旧（创建）的文件时间为准",
     "Exclude items from \"Expand all / Collapse all\"": "「全部展开／全部折叠」排除指定项目",
     "When enabled, folders matching the list below are not affected by Expand all or Collapse all and keep their current state": "启用后，符合下方列表的文件夹不会被全部展开或全部折叠影响，保持原本的展开状态",
     "Exclusion list": "排除列表",
@@ -2115,7 +3093,6 @@ const LANG_DATA = {
     "Two clicks closer than this count as a double-click (rename). When the previous option is off, opening a file by single click is delayed by this long": "两次点击间隔小于此值视为双击（重命名）。未启用上一项时，单击打开文件会延迟这么久",
     "Folder scope when dragging into a focus zone": "拖动到专注区时的文件夹范围",
     "Include all sublevels": "包含所有子层",
-    "Leave empty to use the theme's accent color. Accepts color names, RGB or HEX": "留空 = 使用主题的强调色。可填颜色名称、RGB、HEX",
     "Follow theme": "跟随主题",
     "Reset (follow theme)": "重置（跟随主题）",
     "Locate new items": "新增项目后定位到该项目",
@@ -2125,7 +3102,7 @@ const LANG_DATA = {
     "Maximum for batch create": "批量创建的最大数量",
     "The most items one batch create can make. Default 10, maximum 50": "单次批量创建文件的上限。默认 10，最高 50",
     "Show excluded files": "显示被排除的文件",
-    "Hidden by default. You can also toggle it with the eye button on the toolbar": "默认隐藏。也可以用工具列的眼睛按钮切换",
+    "Hidden by default. You can also toggle it with the eye button on the toolbar": "默认隐藏。也可以用工具栏的眼睛按钮切换",
     "Exclusion list (hidden files / folders)": "排除列表（隐藏的文件／文件夹）",
     "One per line. Starting with / or containing / means a path (e.g. /Projects/Archive); otherwise it is a name (any item with that name). Wildcards * and ? work. \"Hide\" in the right-click menu writes here automatically": "每行一个。以 / 开头或含有 / 的是路径（例如 /Projects/Archive），否则是名称（任何位置的同名项目）。可用 * 与 ?。右键菜单的「隐藏」会自动写入这里",
     "Tags in notes: single click edits, double click searches": "笔记中的标签：单击直接编辑，双击才搜索",
@@ -2135,7 +3112,7 @@ const LANG_DATA = {
     "Prefer this plugin when clicking the path under the tab bar": "点击标签页栏下方的路径时优先使用本插件",
     "When you click a folder name in the path above a note's title, this plugin locates and shows that folder (on by default)": "点击笔记标题上方的路径（文件夹名称）时，改由本插件定位并显示该文件夹（默认打开）",
     "Daily note template paths": "日记模板路径",
-    "One path per line; each can be a template file or a folder (every .md inside a folder is listed as a template). Supports {{date}}, {{date:FORMAT}}, {{time}} and {{title}}": "每行一个路径，可以是模板文件或文件夹（文件夹内所有 .md 都会列为模板）。支援 {{date}}、{{date:格式}}、{{time}}、{{title}}",
+    "One path per line; each can be a template file or a folder (every .md inside a folder is listed as a template). Supports {{date}}, {{date:FORMAT}}, {{time}} and {{title}}": "每行一个路径，可以是模板文件或文件夹（文件夹内所有 .md 都会列为模板）。支持 {{date}}、{{date:格式}}、{{time}}、{{title}}",
     "Daily note file name format": "日记文件名格式",
     "Uses moment.js format tokens; default YYYY-MM-DD": "使用 moment 格式，默认 YYYY-MM-DD",
     "Displayed info": "显示信息",
@@ -2154,8 +3131,8 @@ const LANG_DATA = {
     "All below the file name (.md date size)": "全部显示在文件名称下方（.md 日期 大小）",
     "Extension after the name; created time and size below": "扩展名在名称后面，创建时间与大小在下方",
     "Size format": "大小显示方式",
-    "Default: automatic unit (B / KB / MB…). Custom: choose the unit, decimals and base": "默认：自动选择单位（B／KB／MB…）。自订：指定单位、小数位数与进位基数",
-    "Custom": "自订",
+    "Default: automatic unit (B / KB / MB…). Custom: choose the unit, decimals and base": "默认：自动选择单位（B／KB／MB…）。自定义：指定单位、小数位数与进位基数",
+    "Custom": "自定义",
     "Unit": "单位",
     "Auto": "自动",
     "Decimal places": "小数位数",
@@ -2200,9 +3177,6 @@ const LANG_DATA = {
     "Close the sidebar when tapping the content": "点击内容区时自动收起侧边栏",
     "Export attachments": "导出附件",
     "Images, videos and audio files used in the notes. Turn off to leave them out of the exported HTML": "笔记里用到的图片、视频和音频。关闭后，导出的 HTML 不会包含它们",
-    "Images": "图片",
-    "Videos": "视频",
-    "Audio": "音频",
     "Embed local attachments": "嵌入本机附件",
     "Convert local attachments (in the vault, external paths, network shares, WebDAV and LAN servers) to base64 so the HTML works on its own. Public web (http/https) links are left as they are": "把本机附件（库内、外部路径、网络磁盘、WebDAV 与局域网服务器）转成 base64，HTML 就能单独使用；一般网页（http/https）链接保持原样",
     "Keep links to attachments": "保留附件链接",
@@ -2250,20 +3224,20 @@ const LANG_DATA = {
     "Choosing a template overwrites the line style, color, opacity, thickness, indent distance and advanced CSS below": "选择模板会覆盖下方的线型、颜色、透明度、粗细、缩进距离与进阶 CSS",
     "(Choose a template…)": "（选择模板…）",
     "Template: {0}": "模板：{0}",
-    "Custom: {0}": "自订：{0}",
-    "Advanced: custom CSS declarations": "进阶：自订 CSS 宣告",
-    "Only property declarations are accepted (e.g. box-shadow: …;). Use var(--ffm-guide-final) to get the final color after color and opacity are applied. For safety, url(), @-rules and braces are not allowed": "只接受属性宣告（例如 box-shadow: …;），可使用 var(--ffm-guide-final) 取得应用颜色与透明度后的最终色。出于安全，不允许 url()、@规则与大括号",
+    "Custom: {0}": "自定义：{0}",
+    "Advanced: custom CSS declarations": "进阶：自定义 CSS 声明",
+    "Only property declarations are accepted (e.g. box-shadow: …;). Use var(--ffm-guide-final) to get the final color after color and opacity are applied. For safety, url(), @-rules and braces are not allowed": "只接受属性声明（例如 box-shadow: …;），可使用 var(--ffm-guide-final) 取得应用颜色与透明度后的最终色。出于安全，不允许 url()、@规则与大括号",
     "Style name": "样式名称",
     "Written to the file on export; after import it also appears in the template list under this name": "导出时写入文件，导入后也会以此名称出现在模板列表",
     "Export / import path": "导出／导入路径",
     "Relative path = a file in the vault; on desktop you can also enter a full path (e.g. D:\\\\styles\\\\guide.json). Folders are created automatically on export": "相对路径 = 库内的文件；桌面版也可填完整路径（例如 D:\\styles\\guide.json）。导出时会自动创建文件夹",
     "Export / import": "导出／导入",
-    "\"Export template reference\" writes guide-style-templates.json to the same folder, containing all built-in templates, as a reference for custom styles": "「导出模板参考」会在同一个文件夹写出 guide-style-templates.json，内含所有内置模板，可当作自订样式的参考档",
+    "\"Export template reference\" writes guide-style-templates.json to the same folder, containing all built-in templates, as a reference for custom styles": "「导出模板参考」会在同一个文件夹写出 guide-style-templates.json，内含所有内置模板，可当作自定义样式的参考文件",
     "Export current style": "导出当前样式",
     "Export template reference": "导出模板参考",
     "Manage imported styles": "管理导入的样式",
     "Display text size": "显示文字大小",
-    "Default: follow Obsidian. Custom: set the list text size (px)": "默认：跟随 Obsidian。自订：指定列表文字大小（px）",
+    "Default: follow Obsidian. Custom: set the list text size (px)": "默认：跟随 Obsidian。自定义：指定列表文字大小（px）",
     "Follow Obsidian (default)": "跟随 Obsidian（默认）",
     "Text size (px)": "文字大小（px）",
     "Pin icon": "置顶符号",
@@ -2278,9 +3252,9 @@ const LANG_DATA = {
     "Some themes (e.g. Rathgar Gold) draw their own folder and file icons. Auto: use the theme's icons when detected to avoid duplicates; you can also force the theme's or the plugin's icons": "有些主题（例如 Rathgar Gold）会自己画文件夹与文件图标。自动：侦测到主题有画就用主题的，避免重复；也可强制使用主题或插件的图标",
     "Auto (detect theme)": "自动（侦测主题）",
     "Use theme icons": "使用主题图标",
-    "Use plugin icons (customizable below)": "使用插件图标（下方可自订）",
+    "Use plugin icons (customizable below)": "使用插件图标（下方可自定义）",
     "Expand / collapse arrow": "展开／折叠符号",
-    "Auto: if the theme hides the expand arrow, it is hidden too (you can still click the folder row to expand); always shown when \"Clicking a folder does not expand/collapse\" is on": "自动：主题若隐藏了展开符号就跟著隐藏（仍可点文件夹列展开）；若已打开「点击文件夹不展开」则一定显示",
+    "Auto: if the theme hides the expand arrow, it is hidden too (you can still click the folder row to expand); always shown when \"Clicking a folder does not expand/collapse\" is on": "自动：主题若隐藏了展开符号就跟着隐藏（仍可点文件夹列展开）；若已打开「点击文件夹不展开」则一定显示",
     "Auto (follow theme)": "自动（跟随主题）",
     "Always show": "一律显示",
     "Always hide": "一律隐藏",
@@ -2299,13 +3273,12 @@ const LANG_DATA = {
     "Open-file markers": "打开标记",
     "Symbol / icon name / emoji": "符号 / 图标名称 / emoji",
     "Reset symbol": "重置符号",
-    "Color": "颜色",
     "Reset color": "重置颜色",
     "Currently displayed file": "当前显示中的文件",
     "A file whose tab is in the foreground and visible on screen (default: dot). The first box takes a symbol, Lucide icon name or emoji (pick an icon with the button on the right); the second takes a color (red, 255,0,0 and #FF0000 all work)": "标签页在前景、画面上看得到的文件（默认圆点）。第一格填符号、Lucide 图标名称或 emoji（右侧可选图标），第二格填颜色（红色、red、255,0,0、#FF0000 都可以）",
     "Open file (background tab)": "已打开（背景标签页）的文件",
     "A file that is open but whose tab is in the background (not currently shown) (default: square)": "已经打开、但标签页在背景（当前没显示）的文件（默认方点）",
-    "Custom color names": "自订颜色名称",
+    "Custom color names": "自定义颜色名称",
     "One per line, format: name=color. E.g. \"vermilion=#ff4500\" or \"crimson=red\"": "每行一个，格式：名称=颜色。例如「朱红=#ff4500」或「红=red」",
     "Right-click menu": "右键功能管理",
     "Restore default order and switches": "还原默认顺序与开关",
@@ -2336,7 +3309,6 @@ const LANG_DATA = {
     "Copy names": "复制名称",
     "Copied {0} names": "已复制 {0} 个名称",
     "Not in any category": "未分类（排除已有文件夹分类）",
-    "Copied": "已复制",
     "Separator": "分隔线",
     "Change icon": "更换图标",
     "Reset icon": "重置图标",
@@ -2376,7 +3348,6 @@ const LANG_DATA = {
     "Destination folder": "目标文件夹",
     "Defaults to the current folder; type or pick another path to move the items there": "默认是当前所在的文件夹；也可以输入或选择其他路径，把项目移到那里",
     "Reference item": "参考项目（放在它的上方或下方）",
-    "Position": "位置",
     "Above the item": "放在该项目之上",
     "Below the item": "放在该项目之下",
     "This folder does not exist yet": "这个文件夹还不存在",
@@ -2395,7 +3366,6 @@ const LANG_DATA = {
     "Character N": "第 N 个字符",
     "To character M": "到第 M 个字符",
     "Count from the end": "从结尾开始计算",
-    "Format": "格式",
     "Tokens: {n} number, {a} / {A} letters, {name} current name, {i} order, {time} time, {folder} folder name, {ext} extension. For groups: {n1} {n2} {a1} {A1} {a2} {A2}": "可用标记：{n} 编号、{a}／{A} 字母、{name} 当前名称、{i} 顺序、{time} 时间、{folder} 文件夹名、{ext} 扩展名；分组用：{n1} {n2} {a1} {A1} {a2} {A2}",
     "Insert token": "插入标记",
     "Replace the whole name": "替换整个名称",
@@ -2414,7 +3384,6 @@ const LANG_DATA = {
     "Cycle: then skip M": "循环：然后跳过 M 个",
     "Group size": "分组大小",
     "Splits the order into groups. For example size 3 with {A2}{n1} gives A1 A2 A3 B1 B2 B3…": "把顺序分成一组一组。例如大小 3、格式 {A2}{n1} 会得到 A1 A2 A3 B1 B2 B3…",
-    "Time": "时间",
     "Time format": "时间格式",
     "YYYY year, MM month, DD day, HH hour, mm minute, ss second, ddd weekday, WW week number": "YYYY 年、MM 月、DD 日、HH 时、mm 分、ss 秒、ddd 星期、WW 第几周",
     "Time source": "时间来源",
@@ -2435,7 +3404,6 @@ const LANG_DATA = {
     "Capitalize the first letter": "首字母大写（其余小写）",
     "Capitalize Each Word": "每个单词首字母大写",
     "sWAP cASE": "大小写互换",
-    "Action": "操作",
     "Replace": "替换",
     "Delete characters": "删除字符",
     "Move a string": "移动字符串",
@@ -2601,7 +3569,6 @@ const LANG_DATA = {
     "Cycle: the toolbar buttons switch between five layouts. Custom areas: two areas (left and right), each with a drop-down at its top to choose its content (file manager, focus zone, tag manager, property manager …)": "循环：工具栏按钮在五种布局之间切换。自定义区：固定两个区（左、右），各自上方有选项，可选择文件管理、专注区、标签管理、属性管理…等",
     "Second file manager": "第二个文件管理",
     "Folder tree (for the file list)": "文件夹树（配合文件列表）",
-    "Pinned": "置顶",
     "Bookmarks": "书签",
     "(No folders)": "（没有文件夹）",
     "(This folder has no files)": "（这个文件夹没有文件）",
@@ -2615,9 +3582,526 @@ const LANG_DATA = {
     "Follow the theme: the theme (or Obsidian) draws the indentation and the lines, exactly like the built-in file explorer. Plugin style: the plugin draws them with the settings below. None: no lines": "跟随主题：缩进与线条由主题（或 Obsidian）绘制，跟 Obsidian 内置的文件管理完全一样。插件样式：由插件按下面的设置绘制。无：不显示线条",
     "Follow the theme (default)": "跟随主题（默认）",
     "Plugin style (use the settings below)": "插件样式（使用下面的设置）",
-    "None": "无"
   },
   "ja": {
+    "Columns: show and position…": "列の表示と位置…",
+    "Tick the columns to show. Drag a row, or use the arrows, to change the order.": "表示する列にチェックを入れます。行をドラッグするか矢印で順序を変えられます。",
+    "Always shown": "常に表示",
+    "Show the notes that use this file": "このファイルを使っているノートを表示",
+    "Every QR code is saved here, so they are easy to find. Created if it does not exist. Empty = the vault root": "すべての QR コードがここに保存されるので探しやすくなります。存在しない場合は作成されます。空欄＝保管庫のルート",
+    "Choose folder…": "フォルダを選択…",
+    "Pick a folder": "フォルダを選ぶ",
+    "Vault root": "保管庫のルート",
+    "Will be saved in: {0}": "保存先：{0}",
+    "Check scanning": "読み取りチェック",
+    "Read a QR code from a picture": "画像から QR コードを読み取る",
+    "Choose a picture from your vault, upload one, or take a photo. The text inside the QR code is shown below.": "保管庫の画像を選ぶか、アップロードまたは撮影します。QR コードの内容が下に表示されます。",
+    "Upload or take a photo…": "アップロードまたは撮影…",
+    "Paste an image": "画像を貼り付け",
+    "Pasted image": "貼り付けた画像",
+    "There is no image in the clipboard": "クリップボードに画像がありません",
+    "Could not paste: ": "貼り付けできません：",
+    "Reading…": "読み取り中…",
+    "No QR code could be read from this picture. Try a sharper, closer picture where the whole code is visible and not covered. Artistic codes (photo or heavily styled) are often too hard for this reader.": "この画像から QR コードを読み取れませんでした。より鮮明で近くから撮った、コード全体が隠れずに写っている画像をお試しください。写真入りなど凝ったデザインのコードは、この読み取り機能では難しいことがよくあります。",
+    "Copy text": "テキストをコピー",
+    "Use as content": "内容として使う",
+    "Open link": "リンクを開く",
+    "Checking…": "確認中…",
+    "The built-in reader reads it correctly.": "内蔵リーダーで正しく読み取れます。",
+    "It was read, but the text is different from what you entered.": "読み取れましたが、入力した内容と異なります。",
+    "The built-in reader could not read it. Phone cameras are usually stronger, but try more contrast, bigger dots or a fainter photo to be safe.": "内蔵リーダーでは読み取れませんでした。スマホのカメラの方が高性能なことが多いですが、念のためコントラストを上げる、ドットを大きくする、写真を薄くする、をお試しください。",
+    "Check failed: ": "チェックに失敗：",
+    "Read a QR image": "QR 画像を読み取る",
+    "Read QR code from image": "画像から QR コードを読み取る",
+    "Custom QR code": "カスタム QR コード",
+    "Copy image": "画像をコピー",
+    "Save to vault": "保管庫に保存",
+    "Fill in the content to see the QR code": "内容を入力すると QR コードが表示されます",
+    "The content is too long for a QR code. Shorten it or lower the error correction.": "内容が長すぎて QR コードに入りません。短くするか、誤り訂正レベルを下げてください。",
+    "Version {0} · {1}×{1} modules · {2} characters · error correction {3}": "バージョン {0} · {1}×{1} セル · {2} 文字 · 誤り訂正 {3}",
+    "The quiet zone is less than 2 modules; some scanners may fail": "余白が2セル未満です。読み取れないスキャナーがあります",
+    "Low contrast between the dots and the background": "ドットと背景のコントラストが低すぎます",
+    "Light dots on a dark background are not read by some scanner apps": "暗い背景に明るいドットは、読み取れないアプリがあります",
+    "A transparent background is only readable on a light surface": "透明背景は明るい面に置いたときだけ読み取れます",
+    "Each dot is under 4 px. Use a larger size or shorter content": "ドットが4px未満です。サイズを大きくするか内容を短くしてください",
+    "A large logo may stop the code from scanning": "ロゴが大きいと読み取れなくなることがあります",
+    "Could not read this image": "この画像を読み込めません",
+    "An image is set": "画像が設定されています",
+    "No image chosen": "画像が選択されていません",
+    "From the vault…": "保管庫から選択…",
+    "Upload…": "アップロード…",
+    "What is it for?": "用途",
+    "Website address": "Web アドレス",
+    "Network name (SSID)": "ネットワーク名（SSID）",
+    "Security": "セキュリティ",
+    "Hidden network": "ステルスネットワーク",
+    "Platform": "プラットフォーム",
+    "Full URL": "完全な URL",
+    "Phone number with country code": "国番号付きの電話番号",
+    "Username or ID": "ユーザー名または ID",
+    "Email address": "メールアドレス",
+    "Subject": "件名",
+    "Message": "メッセージ",
+    "Phone number": "電話番号",
+    "Company": "会社",
+    "Job title": "役職",
+    "Address": "住所",
+    "Latitude": "緯度",
+    "Longitude": "経度",
+    "Opens this note in Obsidian when scanned (the vault must exist on the scanning device)": "読み取るとこのノートが Obsidian で開きます（読み取る端末に同名の保管庫が必要です）",
+    "Preset style": "プリセットスタイル",
+    "Colors, dot shapes and frames. Your image and logo are kept": "色・ドットの形・枠を設定します。画像とロゴはそのまま残ります",
+    "Choose a preset…": "プリセットを選択…",
+    "Save as preset…": "プリセットとして保存…",
+    "Name of the preset": "プリセット名",
+    "Delete a saved preset": "保存したプリセットを削除",
+    "Dots": "ドット",
+    "Dot shape": "ドットの形",
+    "Dot size": "ドットの大きさ",
+    "Smaller dots leave gaps; below about 0.7 some scanners struggle": "小さいほど隙間が空きます。約0.7未満では読み取れないスキャナーがあります",
+    "Dot color": "ドットの色",
+    "Gradient": "グラデーション",
+    "Gradient end color": "グラデーションの終了色",
+    "Gradient angle": "グラデーションの角度",
+    "Transparent background": "透明な背景",
+    "Saved PNG / SVG has no background": "保存する PNG / SVG に背景がなくなります",
+    "Corner markers (eyes)": "コーナーマーカー（目）",
+    "Outer shape": "外枠の形",
+    "Center shape": "中心の形",
+    "Separate eye colors": "マーカーに別の色を使う",
+    "Use other colors for the three corner markers": "3つのコーナーマーカーに別の色を使います",
+    "Outer color": "外枠の色",
+    "Center color": "中心の色",
+    "Background image": "背景画像",
+    "How the image is used": "画像の使い方",
+    "Dot-matrix: small dots over the picture (like a halftone). Faded: the picture behind normal dots": "ドットマトリクス：画像の上に小さなドット（ハーフトーン風）。フェード：通常のドットの後ろに薄い画像",
+    "Dot size on the photo": "写真上のドットの大きさ",
+    "Bigger dots scan more easily but hide more of the picture": "大きいほど読み取りやすくなりますが、画像が隠れます",
+    "Fade the picture": "画像を薄くする",
+    "Higher = lighter picture, easier to scan": "高いほど画像が薄くなり、読み取りやすくなります",
+    "Tip: choose error correction H in the Size and output tab for photo backgrounds": "ヒント：写真の背景には「サイズと出力」タブで誤り訂正 H を選んでください",
+    "Logo in the center": "中央のロゴ",
+    "Logo": "ロゴ",
+    "Logo size": "ロゴの大きさ",
+    "Percent of the code. Keep it at or below 25%": "コードに対する割合。25%以下にしてください",
+    "Logo backing": "ロゴの下地",
+    "Backing color": "下地の色",
+    "Frame": "枠",
+    "Frame color": "枠の色",
+    "Frame thickness": "枠の太さ",
+    "Label": "ラベル",
+    "Text under the code, e.g. SCAN ME. Empty = no label": "コードの下に表示する文字（例：SCAN ME）。空欄＝なし",
+    "Label color": "ラベルの色",
+    "Same as the frame color unless you change it": "変更しない限り枠の色と同じです",
+    "Pixels of the saved image. SVG is always sharp at any size": "保存画像のピクセル数。SVG はどのサイズでも鮮明です",
+    "Quiet zone (modules)": "余白（セル数）",
+    "Empty border around the code. Scanners need at least 2": "コードの周りの余白。スキャナーには2セル以上必要です",
+    "Error correction": "誤り訂正レベル",
+    "Higher levels survive damage, logos and photos but make denser codes. Automatic picks for you": "高いほど汚れ・ロゴ・写真に強くなりますが、コードが細かくなります。自動＝おまかせ",
+    "PNG and SVG": "PNG と SVG",
+    "Without extension. An existing file is never overwritten": "拡張子なし。既存のファイルは上書きされません",
+    "Insert into the current note": "現在のノートに挿入",
+    "Adds an embed link at the cursor after saving": "保存後、カーソル位置に埋め込みリンクを追加します",
+    "Choose a background image in the Image and logo tab to use this style": "このスタイルを使うには「画像とロゴ」タブで背景画像を選んでください",
+    "Could not copy the image: ": "画像をコピーできません：",
+    "Could not save: ": "保存できません：",
+    "Edit audio: {0}": "音声を編集：{0}",
+    "Reading the audio…": "音声を読み込み中…",
+    "0 = until the end. Only the preview is limited; the export is complete": "0＝最後まで。制限されるのはプレビューのみで、書き出しは全体です",
+    "from (s)": "開始（秒）",
+    "ffmpeg could not read this file as audio": "ffmpeg はこのファイルを音声として読み込めませんでした",
+    "mono": "モノラル",
+    "stereo": "ステレオ",
+    "That would remove everything": "すべて削除されてしまいます",
+    "Choose an audio file": "音声ファイルを選択",
+    "Drag on the waveform to select, or type a time (seconds or mm:ss)": "波形をドラッグして選択するか、時刻（秒または mm:ss）を入力します",
+    "Set start from the player": "再生位置を開始に",
+    "Set end from the player": "再生位置を終了に",
+    "Select a range first (the end must be after the start)": "先に範囲を選択してください（終了は開始より後）",
+    "Everything works on the original timeline. The list below shows what will be kept, in order": "操作はすべて元のタイムライン基準です。下のリストは残される区間とその順序です",
+    "Keep only the selection": "選択範囲だけ残す",
+    "Delete the selection": "選択範囲を削除",
+    "Split at the player": "再生位置で分割",
+    "Segments to keep": "残す区間",
+    "Smooth the joins": "つなぎ目を滑らかに",
+    "A very short fade at each cut so there are no clicks": "各カット点にごく短いフェードを入れ、クリック音を防ぎます",
+    "Trim the silence": "無音をカット",
+    "Trim silence at the start": "先頭の無音をカット",
+    "Trim silence at the end": "末尾の無音をカット",
+    "Silence threshold (dB)": "無音のしきい値（dB）",
+    "Sound quieter than this counts as silence": "これより小さい音は無音とみなします",
+    "(this audio, with the edits of the other tabs)": "（この音声。他のタブの編集を含む）",
+    "Audio files to append": "後ろに連結する音声",
+    "They follow this audio in the listed order": "リストの順にこの音声の後ろへ連結します",
+    "Crossfade (seconds)": "クロスフェード（秒）",
+    "0 = join them directly": "0＝そのままつなぐ",
+    "Level": "レベル",
+    "0 = unchanged. +6 is about twice as loud, -6 about half": "0＝変更なし。+6 で約2倍、-6 で約半分",
+    "Normalize loudness": "ラウドネスを正規化",
+    "Brings the whole audio to a standard loudness": "全体を標準的なラウドネスに揃えます",
+    "Target loudness": "目標ラウドネス",
+    "Compressor": "コンプレッサー",
+    "Evens out loud and quiet parts": "大きい音と小さい音の差をならします",
+    "Threshold (dB)": "しきい値（dB）",
+    "Ratio": "比率",
+    "Limiter": "リミッター",
+    "Stops peaks from clipping": "ピークでの音割れを防ぎます",
+    "Volume automation": "音量オートメーション",
+    "at": "時刻",
+    "volume (dB)": "音量（dB）",
+    "Volume points": "音量ポイント",
+    "The volume moves smoothly from point to point, on the timeline of the finished audio": "音量はポイント間でなめらかに変化します（完成後の音声のタイムライン基準）",
+    "Add a point at the player": "再生位置にポイントを追加",
+    "Fade out ends: -20 dB": "終わりをフェード：-20 dB",
+    "Quick settings": "クイック設定",
+    "Starting points. You can fine-tune everything below": "出発点です。下の項目はすべて微調整できます",
+    "Background noise and hiss": "背景ノイズとヒスノイズ",
+    "Noise reduction (dB)": "ノイズ低減（dB）",
+    "0 = off. Start around 10–15; very high values make voices sound watery": "0＝オフ。10〜15 から試してください。高すぎると声が水中のように聞こえます",
+    "Noise floor (dB)": "ノイズフロア（dB）",
+    "About how loud the background noise is. Quieter noise = lower value": "背景ノイズのおおよその大きさ。静かなほど低い値にします",
+    "Follow changing noise": "変化するノイズに追従",
+    "Lets the noise estimate adapt over time. Try it if the noise changes; it can also weaken the effect": "ノイズの推定を時間とともに更新します。ノイズが変わるときに試してください。効果が弱まることもあります",
+    "Cut high frequencies above (Hz)": "これより高い周波数をカット（Hz）",
+    "Reduces hiss. 0 = off": "ヒスノイズを減らします。0＝オフ",
+    "Wind, rumble and electrical hum": "風音・低音ノイズ・電源ハム",
+    "Cut low frequencies below (Hz)": "これより低い周波数をカット（Hz）",
+    "Reduces wind, rumble and handling noise. 0 = off; voices work well at 80–150": "風音・低音ノイズ・持ちノイズを減らします。0＝オフ。声は 80〜150 が目安",
+    "Electrical hum": "電源ハム",
+    "Removes the hum and its overtones": "ハムとその倍音を除去します",
+    "Noise gate": "ノイズゲート",
+    "Silence the quiet parts": "小さい音を無音にする",
+    "Mutes sound below the threshold, e.g. between sentences": "しきい値より小さい音（文と文の間など）をミュートします",
+    "Main audio": "メイン音声",
+    "Mute the main audio": "メイン音声をミュート",
+    "Main audio volume (dB)": "メイン音声の音量（dB）",
+    "Used when other tracks are mixed in": "他のトラックをミックスするときに使われます",
+    "Other tracks": "他のトラック",
+    "No other tracks yet. Add a background music file or record a narration.": "他のトラックはまだありません。BGM を追加するか、ナレーションを録音してください。",
+    "Starts at (s)": "開始位置（秒）",
+    "Fade in (s)": "フェードイン（秒）",
+    "Fade out (s)": "フェードアウト（秒）",
+    "Use from": "使用開始",
+    "Use until": "使用終了",
+    "Loop to the end": "最後までループ",
+    "Lower it under the main audio": "メイン音声の間は音量を下げる",
+    "Mute": "ミュート",
+    "Add a track": "トラックを追加",
+    "Background music, effects or narration, laid over the main audio": "BGM・効果音・ナレーションをメイン音声に重ねます",
+    "Add audio…": "音声を追加…",
+    "Record a narration": "ナレーションを録音",
+    "Records from the microphone and adds it as a track": "マイクで録音し、トラックとして追加します",
+    "Stop recording": "録音を停止",
+    "Start recording": "録音を開始",
+    "The switch plays the main audio while you record, so you can speak along with it. Wear headphones to avoid an echo.": "オンにすると録音中にメイン音声を再生するので、それに合わせて話せます。エコーを避けるためヘッドホンを使ってください。",
+    "File size preset": "ファイルサイズのプリセット",
+    "Pick a goal and the values below are filled in for you": "目的を選ぶと、下の設定が自動で入力されます",
+    "Convert to": "変換先",
+    "The result is a new file; the original is kept": "結果は新しいファイルとして保存され、元のファイルは残ります",
+    "Sample rate": "サンプルレート",
+    "Keep = same as the original": "維持＝元と同じ",
+    "Channels": "チャンネル",
+    "Bit depth": "ビット深度",
+    "Bitrate": "ビットレート",
+    "Higher = better quality and bigger file": "高いほど高音質でファイルが大きくなります",
+    "Recording is not available here": "ここでは録音できません",
+    "Could not open the microphone: ": "マイクを開けません：",
+    "Could not save the recording: ": "録音を保存できません：",
+    "Recording saved: {0}": "録音を保存しました：{0}",
+    "{0} segment(s), {1}": "{0} 区間、合計 {1}",
+    "Trim silence": "無音カット",
+    "Merge {0} file(s)": "{0} 個のファイルを結合",
+    "Noise reduction": "ノイズ低減",
+    "Normalize": "正規化",
+    "{0} extra track(s)": "追加トラック {0} 本",
+    "same rate": "同じレート",
+    "A segment has an invalid start / end time": "開始／終了時刻が正しくない区間があります",
+    "No audio selected": "音声が選択されていません",
+    "Audio editing is only available on desktop.": "音声編集はデスクトップ版のみ利用できます。",
+    "Image and logo": "画像とロゴ",
+    "Frame and label": "枠とラベル",
+    "Size and output": "サイズと出力",
+    "Square": "四角",
+    "Rounded": "角丸",
+    "Round dots": "丸ドット",
+    "Diamonds": "ひし形",
+    "Vertical bars": "縦棒",
+    "Octagon": "八角形",
+    "Plus": "十字",
+    "Don't use": "使わない",
+    "Dot-matrix over the photo": "写真の上にドットマトリクス",
+    "Faded photo behind the code": "薄くした写真を背面に",
+    "Rounded square": "角丸の四角",
+    "L · 7%": "L · 7%",
+    "M · 15%": "M · 15%",
+    "Q · 25%": "Q · 25%",
+    "H · 30%": "H · 30%",
+    "Volume": "音量",
+    "Multitrack and recording": "マルチトラックと録音",
+    "Format and quality": "形式と音質",
+    "No noise reduction": "ノイズ低減なし",
+    "Light cleanup": "軽いクリーンアップ",
+    "Voice cleanup": "声のクリーンアップ",
+    "Reduce wind": "風音を減らす",
+    "Remove 50 Hz hum": "50 Hz ハムを除去",
+    "Remove 60 Hz hum": "60 Hz ハムを除去",
+    "Strong": "強力",
+    "Best quality · WAV 24-bit": "最高音質 · WAV 24 ビット",
+    "High quality · MP3 256 kbps": "高音質 · MP3 256 kbps",
+    "Balanced · MP3 128 kbps": "バランス · MP3 128 kbps",
+    "Small · MP3 64 kbps mono": "小サイズ · MP3 64 kbps モノラル",
+    "Voice memo · Opus 32 kbps mono": "ボイスメモ · Opus 32 kbps モノラル",
+    "Mono": "モノラル",
+    "Stereo": "ステレオ",
+    "−23 LUFS · broadcast": "−23 LUFS · 放送",
+    "−16 LUFS · podcast": "−16 LUFS · ポッドキャスト",
+    "−14 LUFS · streaming": "−14 LUFS · ストリーミング",
+    "Classic black": "クラシックブラック",
+    "Ocean blue": "オーシャンブルー",
+    "Blue gradient": "ブルーグラデーション",
+    "Sunset gradient": "サンセットグラデーション",
+    "Forest green": "フォレストグリーン",
+    "Brass (steampunk)": "真鍮（スチームパンク）",
+    "Round badge": "丸いバッジ",
+    "Card with label": "ラベル付きカード",
+    "Photo dot-matrix": "写真ドットマトリクス",
+    "Faded photo": "薄い写真",
+    "Website (URL)": "Web サイト（URL）",
+    "Wi-Fi": "Wi-Fi",
+    "Social media": "SNS",
+    "Email": "メール",
+    "Phone call": "電話",
+    "SMS message": "SMS",
+    "Contact card (vCard)": "連絡先（vCard）",
+    "Obsidian note link": "Obsidian ノートへのリンク",
+    "Edit audio": "音声を編集",
+    "Custom QR code…": "カスタム QR コード…",
+    "50 Hz (Europe, China)": "50 Hz（ヨーロッパ・中国）",
+    "60 Hz (Taiwan, North America)": "60 Hz（台湾・北米）",
+    "Convert and preview": "変換してプレビュー",
+    "Preview of the converted result": "変換結果のプレビュー",
+    "Preview length (seconds)": "プレビューの長さ（秒）",
+    "0 = the whole range. Only the preview is limited; the export uses the full range": "0＝範囲全体。制限されるのはプレビューのみで、書き出しは全範囲を使います",
+    "Converted. Check the preview, then press Export.": "変換済み。プレビューを確認して「書き出し」を押してください。",
+    "The settings changed. Press Convert and preview again.": "設定が変わりました。もう一度「変換してプレビュー」を押してください。",
+    "Press Convert and preview to check the result before exporting.": "書き出す前に「変換してプレビュー」で結果を確認してください。",
+    "Making the preview…": "プレビューを作成中…",
+    "Preview failed: ": "プレビューに失敗：",
+    "Edit video": "動画を編集",
+    "ffmpeg path (video editing)": "ffmpeg のパス（動画編集）",
+    "Leave empty to find ffmpeg automatically (PATH and common install folders)": "空欄なら ffmpeg を自動検出します（PATH と一般的なインストール先）",
+    "Test": "テスト",
+    "ffmpeg was not found": "ffmpeg が見つかりません",
+    "Font for video text": "動画テキストのフォント",
+    "Path of a font file used when adding text to a video. Empty = a system font with Chinese / Japanese characters is picked automatically": "動画にテキストを追加するときのフォントファイルのパス。空欄＝日中文字を含むシステムフォントを自動選択",
+    "Edit video: {0}": "動画を編集：{0}",
+    "Reading the video…": "動画を読み込み中…",
+    "(this format cannot be previewed here, but it can still be edited)": "（この形式はここではプレビューできませんが、編集は可能です）",
+    "Show command": "コマンドを表示",
+    "ffmpeg could not read this file as a video": "ffmpeg はこのファイルを動画として読み込めませんでした",
+    "Could not start ffmpeg: ": "ffmpeg を起動できません：",
+    "with audio": "音声あり",
+    "no audio": "音声なし",
+    "Video editing needs ffmpeg, but it was not found on this computer.": "動画編集には ffmpeg が必要ですが、このコンピューターで見つかりませんでした。",
+    "Install ffmpeg (https://ffmpeg.org), then set its path in the plugin settings → Attachment manager. If it is in your PATH, leaving the path empty is enough.": "ffmpeg（https://ffmpeg.org）をインストールし、プラグイン設定 → 添付ファイル管理でパスを指定してください。PATH に入っている場合は空欄で構いません。",
+    "Video editing is only available on desktop.": "動画編集はデスクトップ版のみ利用できます。",
+    "Choose ffmpeg file…": "ffmpeg ファイルを選択…",
+    "Trim": "トリミング",
+    "Seconds or mm:ss. Empty = from the beginning": "秒数または mm:ss。空欄＝最初から",
+    "Empty = to the end": "空欄＝最後まで",
+    "Use the player position": "プレーヤーの位置を使う",
+    "Play or pause the video above, then press a button to copy its current time": "上の動画を再生・一時停止してからボタンを押すと現在時刻が入ります",
+    "Set start": "開始に設定",
+    "Set end": "終了に設定",
+    "Fast cut (no re-encoding)": "高速カット（再エンコードなし）",
+    "Very fast and lossless, but cuts land on keyframes. Only used when nothing else in the other tabs needs re-encoding": "非常に高速で劣化しませんが、カット位置はキーフレームになります。他のタブに再エンコードが必要な処理がない場合のみ使われます",
+    "Rotate and flip": "回転と反転",
+    "Flip horizontally": "左右反転",
+    "Cut points": "分割位置",
+    "Times separated by commas, e.g. 01:30, 04:10": "カンマ区切りの時刻（例：01:30, 04:10）",
+    "Seconds per part": "1パートの秒数",
+    "Number of parts": "パート数",
+    "Fast split (no re-encoding)": "高速分割（再エンコードなし）",
+    "Cuts land on keyframes. Turn off for exact cuts (slower)": "キーフレームで分割されます。オフにすると正確に分割します（遅くなります）",
+    "Split now": "今すぐ分割",
+    "Saves each part as its own file next to the original": "各パートを元の動画の隣に別ファイルとして保存します",
+    "(this video)": "（この動画）",
+    "Videos to append": "後ろに連結する動画",
+    "They follow this video in the listed order. The first video decides the size and frame rate. Uses the quality set in the Export tab": "リストの順にこの動画の後ろへ連結します。サイズとフレームレートは最初の動画に合わせ、画質は「書き出し」タブの設定を使います",
+    "Add video…": "動画を追加…",
+    "Choose a video": "動画を選択",
+    "Merge now": "今すぐ結合",
+    "Resolution": "解像度",
+    "The width follows the picture's aspect ratio": "幅は映像の縦横比に合わせて自動計算されます",
+    "Width (px)": "幅（px）",
+    "Leave one empty to follow the aspect ratio": "片方を空欄にすると縦横比を保ちます",
+    "Height (px)": "高さ（px）",
+    "When the ratio differs": "縦横比が異なる場合",
+    "Crop the picture": "映像を切り抜く",
+    "Original size: {0}×{1}": "元のサイズ：{0}×{1}",
+    "Left offset (X)": "左オフセット（X）",
+    "Top offset (Y)": "上オフセット（Y）",
+    "Compress": "圧縮",
+    "Quality (CRF)": "画質（CRF）",
+    "Lower = better quality and bigger file. About 18 is near lossless, 23 is the default, 30 is small": "小さいほど高画質でファイルが大きくなります。18 前後でほぼ無劣化、23 が標準、30 は小さめです",
+    "Encoding speed": "エンコード速度",
+    "Slower speeds make smaller files at the same quality": "遅いほど同じ画質でファイルが小さくなります",
+    "Target file size (MB)": "目標ファイルサイズ（MB）",
+    "Optional. Picks a bitrate to reach about this size and overrides the quality above": "任意。このサイズに近づくようビットレートを決め、上の画質設定より優先されます",
+    "Video codec": "映像コーデック",
+    "H.265 is smaller but not playable everywhere": "H.265 は小さくなりますが、再生できない機器もあります",
+    "Convert the format": "形式の変換",
+    "Container": "コンテナ",
+    "The result is saved as a new file; the original is kept": "結果は新しいファイルとして保存され、元のファイルは残ります",
+    "Gamma": "ガンマ",
+    "Reset adjustments": "調整をリセット",
+    "Sound": "音声",
+    "Remove the audio": "音声を削除",
+    "The exported video has no sound": "書き出した動画に音声は含まれません",
+    "Volume (dB)": "音量（dB）",
+    "0 = unchanged, +6 is about twice as loud, -6 about half": "0＝変更なし、+6 で約2倍、-6 で約半分",
+    "Fade in (seconds)": "フェードイン（秒）",
+    "Fade out (seconds)": "フェードアウト（秒）",
+    "Extract the audio": "音声を抽出",
+    "Audio format": "音声形式",
+    "Bitrate (kbps)": "ビットレート（kbps）",
+    "Ignored for WAV and FLAC": "WAV と FLAC では無視されます",
+    "Extract audio": "音声を抽出",
+    "Uses the start / end of the Basics tab and the volume above": "「基本操作」タブの開始・終了時刻と上の音量を使います",
+    "Speed": "速度",
+    "Slow motion below 1×, fast forward above 1×. The pitch of the sound is kept": "1× 未満でスロー、1× 超で早送り。音の高さは保たれます",
+    "Custom speed": "カスタム速度",
+    "A number between 0.25 and 8": "0.25〜8 の数値",
+    "Subtitles": "字幕",
+    "Subtitle file": "字幕ファイル",
+    ".srt, .ass or .vtt in your vault": "保管庫内の .srt、.ass、.vtt",
+    "Choose a subtitle file": "字幕ファイルを選択",
+    "Subtitle mode": "字幕の方式",
+    "Burn in = part of the picture. Embed = a track you can switch off": "焼き込み＝映像の一部にする／埋め込み＝オフにできる字幕トラック",
+    "Add text": "テキストを追加",
+    "Font size": "フォントサイズ",
+    "Dark background box": "暗い背景ボックス",
+    "Margin (px)": "余白（px）",
+    "Show from": "表示開始",
+    "Optional. Time in the exported video": "任意。書き出し後の動画の時刻",
+    "Show until": "表示終了",
+    "Watermark image": "透かし画像",
+    "A PNG with a transparent background works best": "背景透過の PNG が最適です",
+    "Choose an image": "画像を選択",
+    "Size (% of the video width)": "サイズ（動画の幅に対する %）",
+    "Opacity (%)": "不透明度（%）",
+    "Audio codec": "音声コーデック",
+    "Frame rate (fps)": "フレームレート（fps）",
+    "Empty = same as the original": "空欄＝元と同じ",
+    "Video bitrate (kbps)": "映像ビットレート（kbps）",
+    "Optional. Overrides the quality (CRF) of the File tab": "任意。「ファイル処理」タブの画質（CRF）より優先されます",
+    "Audio bitrate (kbps)": "音声ビットレート（kbps）",
+    "Location": "場所",
+    "Created if it does not exist": "存在しない場合は作成されます",
+    "Added to the original name. Existing files are never overwritten": "元の名前の後ろに付きます。既存のファイルは上書きされません",
+    "Trim {0} – {1}": "トリミング {0} – {1}",
+    "end": "終わり",
+    "Rotate {0}°": "回転 {0}°",
+    "Crop {0}×{1}": "切り抜き {0}×{1}",
+    "Scale {0}": "拡大縮小 {0}",
+    "Adjust picture": "映像調整",
+    "Filter: {0}": "フィルター：{0}",
+    "Remove audio": "音声削除",
+    "Volume {0} dB": "音量 {0} dB",
+    "Speed {0}×": "速度 {0}×",
+    "No changes yet": "まだ変更がありません",
+    "The start or end time is not valid": "開始または終了時刻が正しくありません",
+    "The start / end times are outside the video": "開始／終了時刻が動画の範囲外です",
+    "Saved {0} file(s): {1}": "{0} 個のファイルを保存しました：{1}",
+    "Stopped": "停止しました",
+    "ffmpeg failed: ": "ffmpeg の実行に失敗：",
+    "This video has no audio": "この動画には音声がありません",
+    "The video length is unknown": "動画の長さが不明です",
+    "Enter a number of seconds": "秒数を入力してください",
+    "A cut point is not valid": "分割位置が正しくないか範囲外です",
+    "Add at least one cut point": "分割位置を1つ以上追加してください",
+    "Add at least one more video": "動画をもう1つ以上追加してください",
+    "Reading the videos…": "動画を読み込み中…",
+    "One of the files could not be read as a video": "動画として読み込めないファイルがあります",
+    "Some videos have no audio, so the merged video has no sound": "音声のない動画があるため、結合後の動画にも音声はありません",
+    "ffmpeg command": "ffmpeg コマンド",
+    "ffmpeg found": "ffmpeg が見つかりました",
+    "That file did not run as ffmpeg": "このファイルは ffmpeg として実行できませんでした",
+    "No video selected": "動画が選択されていません",
+    "Basics": "基本操作",
+    "File": "ファイル処理",
+    "Picture": "映像調整",
+    "Playback": "再生効果",
+    "Times (cut points)": "時刻（分割位置）",
+    "Every N seconds": "N 秒ごと",
+    "N equal parts": "N 等分",
+    "Keep the original size": "元のサイズを維持",
+    "Preset height": "プリセットの高さ",
+    "Custom width / height": "幅・高さを指定",
+    "Fit inside (add black bars)": "全体を収める（黒帯を追加）",
+    "Fastest": "最速",
+    "Very fast": "とても速い",
+    "Fast": "速い",
+    "Medium": "標準",
+    "Slow": "遅い",
+    "Slowest": "最も遅い",
+    "Automatic": "自動",
+    "H.264": "H.264",
+    "H.265 (HEVC)": "H.265（HEVC）",
+    "VP9": "VP9",
+    "Black and white": "白黒",
+    "Sepia": "セピア",
+    "Vivid": "鮮やか",
+    "Warm": "暖色",
+    "Cool": "寒色",
+    "Sharpen": "シャープ",
+    "Reduce noise": "ノイズ除去",
+    "Vignette": "ビネット",
+    "Negative": "ネガ",
+    "Burn into the picture": "映像に焼き込む",
+    "Embed as a track": "トラックとして埋め込む",
+    "Copy (no re-encoding)": "コピー（再エンコードなし）",
+    "AAC": "AAC",
+    "MP3": "MP3",
+    "Opus": "Opus",
+    "Next to the original": "元の動画と同じフォルダ",
+    "A folder in the vault": "保管庫内の指定フォルダ",
+    "Top left": "左上",
+    "Top center": "上中央",
+    "Top right": "右上",
+    "Middle left": "左中央",
+    "Middle right": "右中央",
+    "Bottom left": "左下",
+    "Bottom center": "下中央",
+    "Bottom right": "右下",
+    "Extract": "抽出",
+    "90° clockwise": "時計回りに 90°",
+    "180°": "180°",
+    "90° counter-clockwise": "反時計回りに 90°",
+    "Swap files / names…": "ファイル／ファイル名を入れ替え…",
+    "Swap two files": "2つのファイルを入れ替え",
+    "Swap two folders": "2つのフォルダを入れ替え",
+    "Swap the places and/or the names of the two items. Links in your notes are updated.": "2つの項目の場所や名前を入れ替えます。ノート内のリンクも更新されます。",
+    "What to swap": "入れ替える内容",
+    "Places = each item moves into the other's folder. Names = the two names are exchanged where they are.": "場所＝互いのフォルダへ移動。名前＝その場で名前だけ交換。",
+    "Places and names": "場所と名前の両方",
+    "Places only (files / folders)": "場所のみ",
+    "Names only": "名前のみ",
+    "Keep each file's extension": "拡張子を保持",
+    "Only the part before the extension is swapped": "拡張子より前の部分だけ入れ替えます",
+    "Position in the manual order": "手動並べ替えでの位置",
+    "Only matters when the sort mode is manual": "並べ替えが手動のときのみ有効",
+    "Automatic (names: keep own position; places: take the other's position)": "自動（名前：元の位置／場所：相手の位置）",
+    "Each item keeps its own position": "それぞれ元の位置を保つ",
+    "Each item takes the other's position": "それぞれ相手の位置に入る",
+    "Leave it to the plugin": "プラグインに任せる",
+    "The two items are nested inside each other": "2つの項目が入れ子になっています",
+    "Both items must be checked": "両方にチェックが必要です",
+    "Nothing would change with these settings": "この設定では何も変わりません",
+    "Converted. Press Apply to swap.": "変換済み。「適用」で入れ替えます。",
+    "The preview is not converted yet. Press Convert to confirm it.": "プレビューは未変換です。「変換」を押してください。",
+    "Swapped \"{0}\" and \"{1}\"": "「{0}」と「{1}」を入れ替えました",
+    "Swap failed: ": "入れ替えに失敗: ",
     "Numbering (100, 200…)": "連番（100、200…）",
     "Replace characters": "文字の置換",
     "File manager": "ファイル管理",
@@ -2837,7 +4321,6 @@ const LANG_DATA = {
     "No operations yet. Fill in the form above and press \"Convert\".": "まだ操作がありません。上のフォームに入力して「変換」を押してください。",
     "Edit this operation": "この操作を編集",
     "Remove this operation": "この操作を削除",
-    "Preview": "プレビュー",
     "Source": "ソース",
     "Show only changed files": "変更のあるファイルのみ表示",
     "Invalid YAML, skipped": "YAML の形式が不正なためスキップしました",
@@ -2887,7 +4370,6 @@ const LANG_DATA = {
     "Search conditions cleared": "検索条件をクリアしました",
     "Copy tag names": "タグ名をコピー",
     "Copy tag names with #": "# 付きのタグ名をコピー",
-    "Rename": "名前を変更",
     "Exit selection mode": "選択モードを終了",
     "Enter selection mode": "選択モードに入る",
     "Select all": "すべて選択",
@@ -2955,7 +4437,6 @@ const LANG_DATA = {
     "How included tags are matched": "含めるタグの照合方法",
     "Must contain all selected tags": "選択したすべてのタグを含む",
     "Contains any selected tag": "選択したタグのいずれかを含む",
-    "Move": "移動",
     "Move files by YAML ({0} files)": "YAML でファイルを移動（{0} ファイル）",
     "Add conditions to filter files (all conditions must match). Date and date + time properties can use a range.": "条件を追加してファイルを絞り込みます（すべての条件に一致する必要があります）。日付と日付＋時刻のプロパティは範囲を指定できます。",
     "+ Add condition": "＋ 条件を追加",
@@ -2980,7 +4461,6 @@ const LANG_DATA = {
     "Bookmarked": "ブックマーク済み",
     "{0} files": "{0} ファイル",
     "{0} folders": "{0} フォルダ",
-    "Open": "開く",
     "Rename temporary folder": "一時フォルダの名前を変更",
     "Create temporary folder": "一時フォルダを作成",
     "Delete temporary folder (shortcuts move back to top level)": "一時フォルダを削除（ショートカットは最上位に戻ります）",
@@ -3028,7 +4508,6 @@ const LANG_DATA = {
     "Show file manager only": "ファイル管理のみ表示",
     "Show focus zone only": "フォーカスゾーンのみ表示",
     "Show both": "両方を表示",
-    "Cycle view (File manager → Focus zone → Both)": "表示を切り替え（ファイル管理 → フォーカスゾーン → 両方）",
     "Open tag manager in a tab": "タブでタグ管理を開く",
     "Open property manager in a tab": "タブでプロパティ管理を開く",
     "Show tag manager in the left area": "左側エリアにタグ管理を表示",
@@ -3094,7 +4573,6 @@ const LANG_DATA = {
     "Remove from focus zone ({0})": "フォーカスゾーンから削除（{0}）",
     "Move to temporary folder…": "一時フォルダへ移動…",
     "Move out of temporary folder": "一時フォルダから出す",
-    "Copy": "コピー",
     "Cut": "切り取り",
     "Paste": "貼り付け",
     "Add / remove bookmark": "ブックマークの追加／削除",
@@ -3108,7 +4586,6 @@ const LANG_DATA = {
     "Move files by tags…": "タグでファイルを移動…",
     "Move files by YAML…": "YAML でファイルを移動…",
     "Appearance (icon / color)…": "外観（アイコン／色）…",
-    "Unpin": "ピン留めを解除",
     "Move down one level (into the previous folder)": "1つ下の階層へ移動（前のフォルダへ）",
     "Hide / unhide (exclude)": "非表示／再表示（除外）",
     "Unhide (remove exclusion)": "再表示（除外を解除）",
@@ -3478,7 +4955,6 @@ const LANG_DATA = {
     "Character N": "N 文字目",
     "To character M": "M 文字目まで",
     "Count from the end": "末尾から数える",
-    "Format": "書式",
     "Tokens: {n} number, {a} / {A} letters, {name} current name, {i} order, {time} time, {folder} folder name, {ext} extension. For groups: {n1} {n2} {a1} {A1} {a2} {A2}": "使えるトークン：{n} 連番、{a}／{A} アルファベット、{name} 現在の名前、{i} 順番、{time} 時刻、{folder} フォルダ名、{ext} 拡張子。グループ用：{n1} {n2} {a1} {A1} {a2} {A2}",
     "Insert token": "トークンを挿入",
     "Replace the whole name": "名前全体を置き換える",
@@ -3743,14 +5219,12 @@ Object.assign(LANG_DATA['zh-TW'], {
   "older notation": "舊寫法",
   "Each action has one key by default. Type the keys, or press Record and then the keys you want (sequences such as gg work too)": "每個操作預設只有一個按鍵。可以直接輸入，也可以按「錄製」後按下想綁定的按鍵（gg 這類連按也可以）",
   "File name contains": "文件名包含",
-  "Extension is": "副檔名是",
+  "Extension is": "擴展名是",
   "Path contains": "路徑包含",
   "YAML property = value": "YAML 屬性 = 值",
-  "Images": "圖片",
   "Video": "影片",
-  "Audio": "音頻",
   "Documents": "文件",
-  "Archives": "壓縮檔",
+  "Archives": "壓縮文件",
   "Attachment manager": "附件管理",
   "Drag & drop links": "拖動文件自動生成連結",
   "Only when Obsidian opens": "只在開啟 Obsidian 時",
@@ -3770,7 +5244,6 @@ Object.assign(LANG_DATA['zh-TW'], {
   "External": "外部",
   "Check interval": "檢查間隔",
   "How often backup rules look for modified files. Each rule can follow this or use its own": "備份規則多久檢查一次被修改的文件。每條規則可以跟隨這裡，也可以自訂",
-  "Run backup now": "立即備份",
   "Backup rules": "備份規則",
   "Files modified since the rule was created (or last backed up) are copied. Source and destination can be vault folders or external paths added in the settings (writing needs the Write / Modify permission). Press ✓ to check a location": "規則建立後（或上次備份後）被修改的文件會被複製。來源與備份路徑可以是庫內文件夾或外部路徑（需要寫入權限）。輸入 ext: 可選擇外部路徑",
   "When a file is modified and matches (optional)": "當文件被修改且符合以下條件時（選填）",
@@ -3783,7 +5256,7 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Insert a link with an absolute path": "插入絕對路徑的連結",
   "Description": "描述",
   "Empty fields keep the existing values of each item": "留空的欄位會保留各項目原本的內容",
-  "Search name, extension (.png), tag (#tag), description…": "搜索名稱、副檔名（.png）、標籤（#標籤）、描述…",
+  "Search name, extension (.png), tag (#tag), description…": "搜索名稱、擴展名（.png）、標籤（#標籤）、描述…",
   "By path": "依路徑",
   "By category": "依分類",
   "Columns": "欄位",
@@ -3807,11 +5280,9 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Thumbnails + details": "縮圖＋詳細資料",
   "Image grid": "圖片並列",
   "Image list": "圖片單排",
-  "Preview": "預覽",
   "Open with the system app": "用系統程式開啟",
   "External path not found": "找不到這個外部路徑",
   "The file is too large to preview": "文件太大，無法預覽",
-  "This file type cannot be previewed": "這種文件類型無法預覽",
   "This file cannot be played here. Use \"Open with the system app\"": "這個文件無法在這裡播放，請用「用系統程式開啟」",
   "Open in a new tab": "在新分頁開啟",
   "Add to category": "加入分類",
@@ -3822,7 +5293,7 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Include external paths": "包含外部路徑",
   "Also list attachments found in your external paths (local folders only). Off by default": "也列出外部路徑裡的附件（只限本機文件夾）。預設關閉",
   "Attachment types": "附件類型",
-  "Extensions of each group, separated by commas. Add your own groups if you need more": "各類型的副檔名，用逗號分隔。需要更多可以自行添加類型",
+  "Extensions of each group, separated by commas. Add your own groups if you need more": "各類型的擴展名，用逗號分隔。需要更多可以自行添加類型",
   "Add group": "添加類型",
   "My group": "我的類型",
   "Drag files into a note": "拖動文件到筆記",
@@ -3845,7 +5316,7 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Automation (full)": "自動化（全自動）",
   "Automation (semi)": "自動化（半自動）",
   "A new file or folder was created": "添加了文件或文件夾",
-  "A file was edited and saved (text files can be compared)": "文件被編輯並儲存（純文字檔可以比對修改內容）",
+  "A file was edited and saved (text files can be compared)": "文件被編輯並儲存（純文字文件可以比對修改內容）",
   "An item was moved to another folder": "項目被移動到別的文件夾",
   "An item was renamed in the same folder": "項目在同一個文件夾內被重新命名",
   "An item was deleted": "項目被刪除",
@@ -3855,12 +5326,10 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Changes: {0}": "修改內容：{0}",
   "No differences": "沒有差異",
   "Export the log ({0} records)": "匯出紀錄（{0} 筆）",
-  "Format": "格式",
   "Exported to {0}": "已匯出到 {0}",
   "Time": "時間",
   "Action": "動作",
   "Path": "路徑",
-  "Compare": "比對",
   "No messages": "沒有消息",
   "Dismiss": "忽略",
   "Confirm all": "全部確認",
@@ -3869,7 +5338,7 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Records": "紀錄",
   "Search rules": "搜索規則",
   "Name contains…": "文件名包含…",
-  "Extensions (md, txt)": "副檔名（md, txt）",
+  "Extensions (md, txt)": "擴展名（md, txt）",
   "Path contains…": "路徑包含…",
   "Export the log…": "匯出紀錄…",
   "Records create / modify / move / rename / delete / backup. Open it from the button left of the settings button in the file manager": "記錄文件的創建、修改、移動、重新命名、刪除、備份。可從文件管理上「插件設定」按鈕左邊的按鈕開啟",
@@ -3922,13 +5391,12 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Current": "目前",
   "New": "新的",
   "Pick from screen": "從螢幕取色",
-  "Clear": "清除",
   "Modified": "修改",
   "{0} records": "共 {0} 筆紀錄",
   "This item no longer exists": "這個項目已不存在",
   "No records": "沒有紀錄",
   "Show more ({0} left)": "顯示更多（還有 {0} 筆）",
-  "Search file name, path, extension, date or time…": "搜索文件名、路徑、副檔名、日期或時間…",
+  "Search file name, path, extension, date or time…": "搜索文件名、路徑、擴展名、日期或時間…",
   "Newest first": "由新到舊（倒序）",
   "Oldest first": "由舊到新（正序）",
   "Clear log": "清空紀錄",
@@ -4037,7 +5505,6 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Merged {0} files into \"{1}\"": "已把 {0} 個文件合併為「{1}」",
   "Merge failed: ": "合併失敗：",
   "Export HTML ({0} notes)": "匯出 HTML（{0} 篇筆記）",
-  "Style": "樣式",
   "Empty = the same folder as each note": "留空 = 與各筆記相同的文件夾",
   "File name": "文件名稱",
   "Exported notes": "匯出的筆記",
@@ -4090,7 +5557,6 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Duplicate as custom style": "複製為自訂樣式",
   "Duplicate this style": "複製這個樣式",
   "Delete this style": "刪除這個樣式",
-  "Mode": "模式",
   "Semi-automatic (ask first)": "半自動（先詢問）",
   "Fully automatic": "全自動",
   "Month(s)": "月",
@@ -4102,14 +5568,11 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Add path": "添加路徑",
   "Folder or file path": "文件夾或文件路徑",
   "Excluded paths": "排除的路徑",
-  "Run a check now": "立即檢查一次",
   "Last result: ": "上次結果：",
   "Has not run yet": "尚未執行過",
-  "Run now": "立即執行",
   "Rules": "規則列表",
   "Add rule": "添加規則",
   "Delete this rule": "刪除這條規則",
-  "YAML property and value": "YAML 屬性與值",
   "YAML property": "YAML 屬性",
   "Value(s), comma separated": "值（用逗號分隔）",
   "+ Add property": "+ 添加屬性",
@@ -4120,15 +5583,14 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Export HTML…": "匯出 HTML…",
   "Batch add content…": "批量添加內容…",
   "Run automation check now": "立即執行自動化檢查",
-  "Include subfolders": "包含子文件夾",
   "Folders inside the selected folders (all levels)": "選取文件夾裡面的所有子文件夾（每一層）",
   "Include files inside folders": "包含文件夾內的文件",
   "Files inside the selected folders (with subfolders on, files at every level)": "選取文件夾裡面的文件（同時開啟子文件夾時，包含每一層的文件）",
   "Filter by name": "依名稱篩選",
   "Names containing any of these words (separate with spaces or commas)": "名稱包含任一關鍵字（用空格或逗號分隔）",
   "e.g. draft, note": "例如：草稿, 筆記",
-  "Filter by extension": "依副檔名篩選",
-  "Only files with these extensions (folders that contain no match are hidden)": "只列出這些副檔名的文件（沒有符合項目的文件夾會被隱藏）",
+  "Filter by extension": "依擴展名篩選",
+  "Only files with these extensions (folders that contain no match are hidden)": "只列出這些擴展名的文件（沒有符合項目的文件夾會被隱藏）",
   "e.g. md, txt": "例如：md, txt",
   "Searching…": "搜索中…",
   "Open in…": "開啟方式…",
@@ -4142,7 +5604,7 @@ Object.assign(LANG_DATA['zh-TW'], {
   "The path of a file or folder (default: what you right-clicked). A file: create next to it. A folder: create inside it. Missing folders are created": "文件或文件夾的路徑（預設為右鍵點選的項目）。填文件：建立在它旁邊；填文件夾：建立在裡面。不存在的文件夾會自動建立",
   "Above or below the file in the path (only when the path is a file). Takes effect with manual sorting": "放在路徑中文件的上方或下方（路徑是文件時才能選；手動排序時才會生效）",
   "Items will be created in the folder of this file": "項目會建立在這個文件所在的文件夾",
-  "Paste a structure in any of these formats: tree (├── └── │), indented (spaces / Tab), relative paths (docs/intro.md) or absolute paths (C:\\Users\\…). A trailing / means a folder; no extension means .md; only text types are allowed (md, txt, json, canvas, base, csv, yaml, js, css, html …)": "可貼上以下任一種格式：樹狀（├── └── │）、縮排（空格／Tab）、相對路徑（docs/intro.md）、絕對路徑（C:\\Users\\…）。結尾加 / 代表文件夾；沒寫副檔名時預設為 .md；只允許文字類型（md、txt、json、canvas、base、csv、yaml、js、css、html …）",
+  "Paste a structure in any of these formats: tree (├── └── │), indented (spaces / Tab), relative paths (docs/intro.md) or absolute paths (C:\\Users\\…). A trailing / means a folder; no extension means .md; only text types are allowed (md, txt, json, canvas, base, csv, yaml, js, css, html …)": "可貼上以下任一種格式：樹狀（├── └── │）、縮排（空格／Tab）、相對路徑（docs/intro.md）、絕對路徑（C:\\Users\\…）。結尾加 / 代表文件夾；沒寫擴展名時預設為 .md；只允許文字類型（md、txt、json、canvas、base、csv、yaml、js、css、html …）",
   "Insert example…": "插入範例…",
   "Detected format: {0}": "偵測到的格式：{0}",
   "Removed the leading path \"{0}\"": "已移除共同的路徑前綴「{0}」",
@@ -4170,12 +5632,12 @@ Object.assign(LANG_DATA['zh-TW'], {
   "The path cannot contain . or .. segments": "路徑不能包含 . 或 ..",
   "The file name is missing (names cannot start with a dot)": "缺少文件名（名稱不能以「.」開頭）",
   "The Excalidraw plugin is not installed or not enabled, so \".excalidraw\" cannot be used": "尚未安裝或啟用 Excalidraw 插件，無法使用 .excalidraw",
-  "\".{0}\" files cannot be created (images, audio, video, archives, PDF/Office and other binary types are not allowed)": "不能建立 .{0}（圖片、音頻、影片、壓縮檔、PDF／Office 等二進位類型都不允許）",
-  "Unsupported extension \".{0}\". Allowed: {1}": "不支援的副檔名 .{0}。允許：{1}",
+  "\".{0}\" files cannot be created (images, audio, video, archives, PDF/Office and other binary types are not allowed)": "不能建立 .{0}（圖片、音頻、影片、壓縮文件、PDF／Office 等二進位類型都不允許）",
+  "Unsupported extension \".{0}\". Allowed: {1}": "不支援的擴展名 .{0}。允許：{1}",
   "Empty name or misplaced \"/\"": "名稱是空的，或「/」的位置不對",
   "Nested too deep (maximum {0} levels)": "層級太深（最多 {0} 層）",
   "\"{0}\" looks like a file but has items under it. If it is a folder, add \"/\" after the name": "「{0}」看起來是文件，但下面有子項目。如果它是文件夾，請在名稱後面加上「/」",
-  "\"{0}\" has no extension, so \".md\" is added": "「{0}」沒有副檔名，已預設為 .md",
+  "\"{0}\" has no extension, so \".md\" is added": "「{0}」沒有擴展名，已預設為 .md",
   "Duplicate name \"{0}\" in the same folder": "同一個文件夾內有重複的名稱「{0}」",
   "Too many items ({0}); the maximum is {1}": "項目太多（{0} 個），上限為 {1} 個",
   "Custom structure…": "自訂義結構…",
@@ -4206,28 +5668,28 @@ Object.assign(LANG_DATA['zh-TW'], {
 Object.assign(LANG_DATA['zh-CN'], {
   "Select a template…": "选择模板…",
   "Expand animation": "展开过程动画",
-  "Animate a folder when it is expanded in the file manager": "在档案管理里展开资料夹时显示动画",
-  "Search box above file lists": "档案列表上方的搜索框",
-  "Shows a search box above the file manager, file list, dual manager and focus zone. Reopen the view to apply": "在档案管理、文件列表、雙文件管理和專注区上方显示搜索框。需要重新开启视图才会套用",
-  "Please set the destination first": "请先设定移动到的资料夹",
+  "Animate a folder when it is expanded in the file manager": "在文件管理里展开文件夹时显示动画",
+  "Search box above file lists": "文件列表上方的搜索框",
+  "Shows a search box above the file manager, file list, dual manager and focus zone. Reopen the view to apply": "在文件管理、文件列表、双文件管理和专注区上方显示搜索框。需要重新开启视图才会应用",
+  "Please set the destination first": "请先设置移动到的文件夹",
   "Switch": "开关",
   "Manual (run it yourself)": "手动（自己按执行）",
   "Run": "执行",
   "Search files and folders…  ( / path   // locate   tag: file: path: ext: content: )": "搜索文件／文件夹…（/ 路径　// 定位　tag: file: path: ext: content:）",
-  "No such folder": "没有这个资料夹",
+  "No such folder": "没有这个文件夹",
   "No results": "没有结果",
   "Path: {0}": "路径：{0}",
   "Locate (Enter = show in the list, Tab = complete)": "定位（Enter = 在列表中显示，Tab = 自动补全）",
   "Press keys…": "请按下按键…",
-  "The file manager is not open": "档案管理没有开启",
+  "The file manager is not open": "文件管理没有开启",
   "No window is open": "没有开启的窗口",
   "Focus the open window (dialog)": "聚焦到已开启的窗口",
   "Focus the open window": "聚焦到窗口",
   "Record": "录制",
-  "Moves the keyboard focus to the file manager. Write it like Alt+1 or Ctrl+Shift+E; empty = off": "把键盘焦点移到档案管理。格式如 Alt+1 或 Ctrl+Shift+E；留空 = 关闭",
+  "Moves the keyboard focus to the file manager. Write it like Alt+1 or Ctrl+Shift+E; empty = off": "把键盘焦点移到文件管理。格式如 Alt+1 或 Ctrl+Shift+E；留空 = 关闭",
   "Moves the keyboard focus back to the note you are editing": "把键盘焦点移回正在编辑的笔记",
-  "Moves the focus to a window opened from the right-click menu (press again to switch between windows)": "把焦点移到从右键选单开启的窗口（再按一次切换到下一个窗口）",
-  "Closes the window (dialog) on top. Win+Q is reserved by Windows and cannot be used, so Alt+Q is the default": "关闭最上层的窗口。Windows 保留了 Win+Q，应用程式收不到，所以预设为 Alt+Q",
+  "Moves the focus to a window opened from the right-click menu (press again to switch between windows)": "把焦点移到从右键菜单开启的窗口（再按一次切换到下一个窗口）",
+  "Closes the window (dialog) on top. Win+Q is reserved by Windows and cannot be used, so Alt+Q is the default": "关闭最上层的窗口。Windows 保留了 Win+Q，应用程序收不到，所以默认为 Alt+Q",
   "Key notation": "按键写法对照",
   "Enter key": "Enter 键",
   "Space bar": "空白键",
@@ -4242,18 +5704,16 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Shift + G (a capital letter)": "Shift + G（大写字母）",
   "Press g twice": "连按两次 g",
   "older notation": "旧写法",
-  "Each action has one key by default. Type the keys, or press Record and then the keys you want (sequences such as gg work too)": "每个操作预设只有一个按键。可以直接输入，也可以按「录制」后按下想綁定的按键（gg 这类连按也可以）",
+  "Each action has one key by default. Type the keys, or press Record and then the keys you want (sequences such as gg work too)": "每个操作默认只有一个按键。可以直接输入，也可以按「录制」后按下想绑定的按键（gg 这类连按也可以）",
   "File name contains": "文件名包含",
-  "Extension is": "副档名是",
+  "Extension is": "扩展名是",
   "Path contains": "路径包含",
   "YAML property = value": "YAML 属性 = 值",
-  "Images": "图片",
   "Video": "视频",
-  "Audio": "音频",
   "Documents": "文档",
   "Archives": "压缩包",
   "Attachment manager": "附件管理",
-  "Drag & drop links": "拖动文件自动生成连结",
+  "Drag & drop links": "拖动文件自动生成链接",
   "Only when Obsidian opens": "只在开启 Obsidian 时",
   "The backup destination is not valid": "备份路径无效",
   "Backed up {0} files": "已备份 {0} 个文件",
@@ -4270,21 +5730,20 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Start working after a delay": "开启后经过一段时间才开始运作",
   "External": "外部",
   "Check interval": "检查间隔",
-  "How often backup rules look for modified files. Each rule can follow this or use its own": "备份规则多久检查一次被修改的文件。每条规则可以跟随这里，也可以自订",
-  "Run backup now": "立即备份",
+  "How often backup rules look for modified files. Each rule can follow this or use its own": "备份规则多久检查一次被修改的文件。每条规则可以跟随这里，也可以自定义",
   "Backup rules": "备份规则",
-  "Files modified since the rule was created (or last backed up) are copied. Source and destination can be vault folders or external paths added in the settings (writing needs the Write / Modify permission). Press ✓ to check a location": "规则建立后（或上次备份后）被修改的文件会被复制。来源与备份路径可以是库内资料夹或外部路径（需要写入权限）。输入 ext: 可选择外部路径",
+  "Files modified since the rule was created (or last backed up) are copied. Source and destination can be vault folders or external paths added in the settings (writing needs the Write / Modify permission). Press ✓ to check a location": "规则建立后（或上次备份后）被修改的文件会被复制。来源与备份路径可以是库内文件夹或外部路径（需要写入权限）。输入 ext: 可选择外部路径",
   "When a file is modified and matches (optional)": "当文件被修改且符合以下条件时（选填）",
-  "Folders / files to back up": "要备份的资料夹／文件",
+  "Folders / files to back up": "要备份的文件夹／文件",
   "+ Add path": "+ 新增路径",
   "Save the backups in": "存放备份的路径",
   "If the backup file exists": "备份文件已存在时",
   "Keep both (add a time stamp)": "两者都保留（加上时间戳记）",
-  "Insert a link with a relative path": "插入相对路径的连结",
-  "Insert a link with an absolute path": "插入绝对路径的连结",
+  "Insert a link with a relative path": "插入相对路径的链接",
+  "Insert a link with an absolute path": "插入绝对路径的链接",
   "Description": "描述",
   "Empty fields keep the existing values of each item": "留空的栏位会保留各项目原本的内容",
-  "Search name, extension (.png), tag (#tag), description…": "搜索名称、副档名（.png）、标籤（#标籤）、描述…",
+  "Search name, extension (.png), tag (#tag), description…": "搜索名称、扩展名（.png）、标签（#标签）、描述…",
   "By path": "依路径",
   "By category": "依分类",
   "Columns": "栏位",
@@ -4308,87 +5767,83 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Thumbnails + details": "缩略图＋详细信息",
   "Image grid": "图片并列",
   "Image list": "图片单排",
-  "Preview": "预览",
   "Open with the system app": "用系统程序开启",
   "External path not found": "找不到这个外部路径",
   "The file is too large to preview": "文件太大，无法预览",
-  "This file type cannot be previewed": "这种文件类型无法预览",
   "This file cannot be played here. Use \"Open with the system app\"": "这个文件无法在这里播放，请用“用系统程序开启”",
   "Open in a new tab": "在新分页开启",
   "Add to category": "加入分类",
   "Remove from category": "移出分类",
-  "Copy link": "复制连结",
-  "Show in the file manager": "在档案管理中显示",
+  "Copy link": "复制链接",
+  "Show in the file manager": "在文件管理中显示",
   "Move {0} files to the trash?": "要把 {0} 个文件移到垃圾桶吗？",
   "Include external paths": "包含外部路径",
-  "Also list attachments found in your external paths (local folders only). Off by default": "也列出外部路径里的附件（只限本机资料夹）。预设关闭",
+  "Also list attachments found in your external paths (local folders only). Off by default": "也列出外部路径里的附件（只限本机文件夹）。默认关闭",
   "Attachment types": "附件类型",
-  "Extensions of each group, separated by commas. Add your own groups if you need more": "各类型的副档名，用逗号分隔。需要更多可以自行新增类型",
+  "Extensions of each group, separated by commas. Add your own groups if you need more": "各类型的扩展名，用逗号分隔。需要更多可以自行新增类型",
   "Add group": "新增类型",
   "My group": "我的类型",
   "Drag files into a note": "拖动文件到笔记",
-  "Dragging a file from the file manager or attachment manager into the editor inserts a link: [name](path) for notes and documents, ![name](path) for images": "从档案管理或附件管理把文件拖進编辑区时会自动插入连结：笔记与文件为 [名称](路径)，图片为 ![名称](路径)",
+  "Dragging a file from the file manager or attachment manager into the editor inserts a link: [name](path) for notes and documents, ![name](path) for images": "从文件管理或附件管理把文件拖进编辑区时会自动插入链接：笔记与文件为 [名称](路径)，图片为 ![名称](路径)",
   "Ask each time": "每次询问",
   "Keyboard operation": "键盘操作",
   "Enable keyboard operation": "启用键盘操作",
-  "Move with h j k l, select with Space / v, copy y, cut x, paste p, delete d, rename r, create a, menu m, search /, switch block Tab, help ~ (like the yazi file manager). Works in the file manager, tag, property and attachment panels": "h j k l 移动、Space／v 选取、y 复制、x 剪下、p 貼上、d 删除、r 重新命名、a 创建、m 右键选单、/ 搜索、Tab 切换区块、~ 说明（类似 yazi 档案管理器）。可用于档案管理、标籤、属性、附件面板",
+  "Move with h j k l, select with Space / v, copy y, cut x, paste p, delete d, rename r, create a, menu m, search /, switch block Tab, help ~ (like the yazi file manager). Works in the file manager, tag, property and attachment panels": "h j k l 移动、Space／v 选取、y 复制、x 剪切、p 粘贴、d 删除、r 重命名、a 创建、m 右键菜单、/ 搜索、Tab 切换区块、~ 说明（类似 yazi 文件管理器）。可用于文件管理、标签、属性、附件面板",
   "Close the top window": "关闭最上层窗口",
   "How long to wait for the next key of a sequence such as gg or cc": "等待组合键（例如 gg、cc）下一个按键的时间",
-  "Switch to the next block (file manager / panels)": "切换到下一个区块（档案管理／面板）",
+  "Switch to the next block (file manager / panels)": "切换到下一个区块（文件管理／面板）",
   "Switch to the previous block": "切换到上一个区块",
-  "Icon color": "图示颜色",
+  "Icon color": "图标颜色",
   "Common colors": "常用颜色",
-  "Custom colors": "自订义颜色",
+  "Custom colors": "自定义颜色",
   "Remove this color": "删除这个颜色",
   "Add the current color": "加入目前的颜色",
   "Select inside (expanded items only)": "选取（仅包含展开的子文件／子文件夹）",
   "Log: backup": "备份",
   "Automation (full)": "自动化（全自动）",
   "Automation (semi)": "自动化（半自动）",
-  "A new file or folder was created": "新增了文件或资料夹",
-  "A file was edited and saved (text files can be compared)": "文件被编辑并储存（纯文字档可以比对修改内容）",
-  "An item was moved to another folder": "项目被移动到別的资料夹",
-  "An item was renamed in the same folder": "项目在同一个资料夹内被重新命名",
+  "A new file or folder was created": "新增了文件或文件夹",
+  "A file was edited and saved (text files can be compared)": "文件被编辑并保存（纯文本文件可以比对修改内容）",
+  "An item was moved to another folder": "项目被移动到别的文件夹",
+  "An item was renamed in the same folder": "项目在同一个文件夹内被重命名",
   "An item was deleted": "项目被删除",
   "A file was copied by a backup rule": "文件被备份规则复制",
   "Done automatically by a rule (fully automatic)": "由规则自动完成（全自动）",
   "Done by a rule after you confirmed (semi-automatic)": "由规则在你确认后完成（半自动）",
   "Changes: {0}": "修改内容：{0}",
-  "No differences": "没有差異",
-  "Export the log ({0} records)": "导出纪录（{0} 笔）",
-  "Format": "格式",
+  "No differences": "没有差异",
+  "Export the log ({0} records)": "导出记录（{0} 笔）",
   "Exported to {0}": "已导出到 {0}",
   "Time": "时间",
   "Action": "动作",
   "Path": "路径",
-  "Compare": "比对",
   "No messages": "没有消息",
   "Dismiss": "忽略",
   "Confirm all": "全部确认",
   "Dismiss all": "全部忽略",
   "Messages": "消息",
-  "Records": "纪录",
+  "Records": "记录",
   "Search rules": "搜索规则",
   "Name contains…": "文件名包含…",
-  "Extensions (md, txt)": "副档名（md, txt）",
+  "Extensions (md, txt)": "扩展名（md, txt）",
   "Path contains…": "路径包含…",
-  "Export the log…": "导出纪录…",
-  "Records create / modify / move / rename / delete / backup. Open it from the button left of the settings button in the file manager": "记录文件的创建、修改、移动、重新命名、删除、备份。可从档案管理上「插件设定」按钮左边的按钮开启",
+  "Export the log…": "导出记录…",
+  "Records create / modify / move / rename / delete / backup. Open it from the button left of the settings button in the file manager": "记录文件的创建、修改、移动、重命名、删除、备份。可从文件管理上「插件设置」按钮左边的按钮开启",
   "Semi-automatic prompt timeout": "半自动提示逾时",
-  "Seconds before an unanswered prompt moves to Messages in the log (0 = never close by itself)": "没回應时过几秒就移到纪录的「消息」（0 = 不自动关闭）",
+  "Seconds before an unanswered prompt moves to Messages in the log (0 = never close by itself)": "没回应时过几秒就移到记录的「消息」（0 = 不自动关闭）",
   "Later (move to Messages)": "稍后（移到消息）",
   "Template file": "模板文件",
-  "Pick a template from the Templates / Daily notes / Templater folders, or type the path of any note. Its content is loaded below so you can still edit it": "从「模板」「每日笔记」「Templater」资料夹选一个模板，或输入任意笔记的路径。内容会载入到下方，仍可再修改",
+  "Pick a template from the Templates / Daily notes / Templater folders, or type the path of any note. Its content is loaded below so you can still edit it": "从「模板」「每日笔记」「Templater」文件夹选一个模板，或输入任意笔记的路径。内容会载入到下方，仍可再修改",
   "Template path": "模板路径",
   "Template file not found": "找不到模板文件",
-  "Run Templater syntax": "执行 Templater 語法",
-  "Runs <% %> commands of the Templater plugin for each file": "对每个文件执行 Templater 外掛的 <% %> 指令",
+  "Run Templater syntax": "执行 Templater 语法",
+  "Runs <% %> commands of the Templater plugin for each file": "对每个文件执行 Templater 插件的 <% %> 指令",
   "Templater failed on {0}": "Templater 处理「{0}」失败",
   "Heading": "标题",
   "Text of the heading (without #). The first matching heading is used": "标题文字（不含 #），会使用第一个符合的标题",
   "Heading text": "标题文字",
-  "Start of the section": "该标题區段的开头",
-  "End of the section": "该标题區段的结尾",
+  "Start of the section": "该标题区段的开头",
+  "End of the section": "该标题区段的结尾",
   "After line number": "在第几行之后",
   "0 = very top": "0 = 最上面",
   "After the first line containing": "在第一个包含此文字的行之后",
@@ -4422,29 +5877,28 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Pick a color": "选择颜色",
   "Current": "目前",
   "New": "新的",
-  "Pick from screen": "从萤幕取色",
-  "Clear": "清除",
+  "Pick from screen": "从屏幕取色",
   "Modified": "修改",
-  "{0} records": "共 {0} 笔纪录",
+  "{0} records": "共 {0} 笔记录",
   "This item no longer exists": "这个项目已不存在",
-  "No records": "没有纪录",
+  "No records": "没有记录",
   "Show more ({0} left)": "显示更多（还有 {0} 笔）",
-  "Search file name, path, extension, date or time…": "搜索文件名、路径、副档名、日期或时间…",
+  "Search file name, path, extension, date or time…": "搜索文件名、路径、扩展名、日期或时间…",
   "Newest first": "由新到旧（倒序）",
   "Oldest first": "由旧到新（正序）",
-  "Clear log": "清空纪录",
-  "Delete all log records?": "要删除所有纪录吗？",
+  "Clear log": "清空记录",
+  "Delete all log records?": "要删除所有记录吗？",
   "Record file activity": "记录文件活动",
   "Maximum records": "最多保留笔数",
-  "Oldest records are removed first (500–50000)": "超过时会先删除最旧的纪录（500～50000）",
-  "Open the log": "开启纪录",
+  "Oldest records are removed first (500–50000)": "超过时会先删除最旧的记录（500～50000）",
+  "Open the log": "开启记录",
   "Local paths need the desktop app": "本机路径需要电脑版",
   "Opening external files needs the desktop app. You can import it into the vault instead": "开启外部文件需要电脑版；你也可以改为导入到库里",
   "Imported {0} files into the vault": "已导入 {0} 个文件到库里",
   "limit reached": "已达上限",
   "Import into the vault": "导入到库里",
   "Open failed: ": "开启失败：",
-  "Show in system explorer": "在系统档案总管中显示",
+  "Show in system explorer": "在系统文件资源管理器中显示",
   "Import into the vault…": "导入到库里…",
   "Loading…": "载入中…",
   "(empty)": "（空）",
@@ -4452,21 +5906,21 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Display name": "显示名称",
   "Path or URL": "路径或网址",
   "e.g. D:\\Docs, \\\\192.168.1.5\\share, /mnt/nas, https://dav.example.com/remote.php/dav/files/me": "例如：D:\\Docs、\\\\192.168.1.5\\share、/mnt/nas、https://dav.example.com/remote.php/dav/files/me",
-  "Folder path or WebDAV URL": "资料夹路径或 WebDAV 网址",
+  "Folder path or WebDAV URL": "文件夹路径或 WebDAV 网址",
   "Account": "帐号",
-  "Leave empty if the server needs no login": "伺服器不需要登入就留空",
+  "Leave empty if the server needs no login": "服务器不需要登入就留空",
   "Username": "使用者名称",
   "Password": "密码",
-  "Empty = automatic icon by type": "留空 = 依类型自动选择图示",
+  "Empty = automatic icon by type": "留空 = 依类型自动选择图标",
   "Test connection": "测试连线",
   "Connected: {0} items found": "连线成功：找到 {0} 个项目",
   "Connection failed: ": "连线失败：",
-  "Local folder": "本机资料夹",
-  "Drive / disk": "磁碟机",
-  "Network share (IP / UNC)": "网路共用（IP／UNC）",
+  "Local folder": "本机文件夹",
+  "Drive / disk": "磁盘",
+  "Network share (IP / UNC)": "网络共用（IP／UNC）",
   "NAS": "NAS",
-  "Cloud drive (WebDAV)": "云端硬碟（WebDAV）",
-  "WebDAV server": "WebDAV 伺服器",
+  "Cloud drive (WebDAV)": "云端硬盘（WebDAV）",
+  "WebDAV server": "WebDAV 服务器",
   "Also include linked notes": "一并导出被链接的笔记",
   "Notes linked from the checked notes (one level) are added to the combined file so their links can be clicked": "把已勾选笔记链接到的笔记（一层）也加进合并文件，这样链接才能点击跳转",
   "Jump between exported notes": "点击跳转到一起导出的笔记",
@@ -4493,31 +5947,31 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Show / hide tree lines": "显示／隐藏树状线",
   "Change icon style": "切换图标样式",
   "Automation: no enabled rules": "自动化：没有启用的规则",
-  "Reading layout (defaults)": "阅读版面（预设值）",
+  "Reading layout (defaults)": "阅读版面（默认值）",
   "Sidebar contents, light / dark themes and reading tools inside the exported page. Readers can still change them on the page": "导出页面内的侧边栏目录、亮色／暗黑主题与阅读工具。读者仍可在页面上自行切换",
   "Built-in style (light + dark)": "内建样式（亮色＋暗黑）",
   "Search interval": "搜索间隔",
-  "How often the rules search for files. Each rule can follow this or use its own. Very short intervals (under a few seconds) search the whole vault repeatedly and may cause lag": "规则多久搜索一次文件。每条规则可以跟随这里，也可以自订。间隔太短（几秒以内）会反覆搜索整个库，可能造成卡顿",
+  "How often the rules search for files. Each rule can follow this or use its own. Very short intervals (under a few seconds) search the whole vault repeatedly and may cause lag": "规则多久搜索一次文件。每条规则可以跟随这里，也可以自定义。间隔太短（几秒以内）会反复搜索整个库，可能造成卡顿",
   "Enable this path": "启用这个路径",
   "Search paths": "搜索路径",
-  "Folders or files to search. \"/\" = the whole vault (default). Empty list = the whole vault. Switch a path off to skip it": "要搜索的资料夹或文件。「/」= 整个库（预设）；清单为空也代表整个库；把某个路径关闭就会跳过它",
-  "Folders or files that are never searched or moved": "不会被搜索或移动的资料夹或文件",
+  "Folders or files to search. \"/\" = the whole vault (default). Empty list = the whole vault. Switch a path off to skip it": "要搜索的文件夹或文件。「/」= 整个库（默认）；清单为空也代表整个库；把某个路径关闭就会跳过它",
+  "Folders or files that are never searched or moved": "不会被搜索或移动的文件夹或文件",
   "Duplicate this rule": "复制这条规则",
   "Source scope (folder / file)": "来源范围（文件夹／文件）",
   "Empty = all search paths": "留空 = 所有搜索路径",
-  "Follow the setting above": "跟随上方设定",
+  "Follow the setting above": "跟随上方设置",
   "Merge files ({0})": "合并文件（{0} 个）",
   "(merged)": "（合并）",
-  "Files (drag ⋮⋮ or use ↑ ↓ to reorder)": "文件（拖曳 ⋮⋮ 或按 ↑ ↓ 调整顺序）",
+  "Files (drag ⋮⋮ or use ↑ ↓ to reorder)": "文件（拖动 ⋮⋮ 或按 ↑ ↓ 调整顺序）",
   "Separator between files": "文件之间的分隔",
   "Horizontal rule (---)": "水平分隔线（---）",
   "Blank line": "空行",
   "File name as heading": "以文件名称作为标题",
-  "Custom text": "自订文字",
+  "Custom text": "自定义文字",
   "Nothing (new line only)": "不加（只换行）",
   "Heading level": "标题层级",
-  "Custom separator": "自订分隔文字",
-  "Variables: {{name}} {{path}} {{index}}": "可用变数：{{name}} {{path}} {{index}}",
+  "Custom separator": "自定义分隔文字",
+  "Variables: {{name}} {{path}} {{index}}": "可用变量：{{name}} {{path}} {{index}}",
   "YAML properties (frontmatter)": "YAML 属性（frontmatter）",
   "Keep the first file's only": "只保留第一个文件的",
   "Keep all (as text)": "全部保留（当作文字）",
@@ -4527,7 +5981,7 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Regenerate": "重新产生",
   "You edited the text. Changing the order or options does not overwrite it; press Regenerate to rebuild.": "你已手动修改内容。变更顺序或选项不会覆盖它；要重新产生请按「重新产生」。",
   "Merged file name": "合并后的文件名称",
-  "Save in folder": "储存在资料夹",
+  "Save in folder": "保存在文件夹",
   "Empty = vault root": "留空 = 库根目录",
   "Originals": "原文件",
   "Keep the originals and create a new file": "保留原文件，并创建新文件",
@@ -4538,14 +5992,13 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Merged {0} files into \"{1}\"": "已把 {0} 个文件合并为「{1}」",
   "Merge failed: ": "合并失败：",
   "Export HTML ({0} notes)": "导出 HTML（{0} 篇笔记）",
-  "Style": "样式",
-  "Empty = the same folder as each note": "留空 = 与各笔记相同的资料夹",
+  "Empty = the same folder as each note": "留空 = 与各笔记相同的文件夹",
   "File name": "文件名称",
   "Exported notes": "导出的笔记",
   "Add the note name as a title": "加上笔记名称作为标题",
-  "Internal links": "内部连结",
+  "Internal links": "内部链接",
   "Plain text": "纯文字",
-  "Keep as links (inactive)": "保留为连结（不可点击）",
+  "Keep as links (inactive)": "保留为链接（不可点击）",
   "If the file already exists": "如果文件已存在",
   "Create a new name": "使用新名称",
   "Open after export": "导出后开启",
@@ -4560,12 +6013,12 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Empty = use the common content above": "留空 = 使用上方的共用内容",
   "Batch add content ({0} files)": "批量添加内容（{0} 个文件）",
   "Common content": "共用内容",
-  "Variables: {{name}} {{filename}} {{path}} {{folder}} {{ext}} {{index}} {{count}} {{date}} {{time}} {{datetime}} {{date:YYYY/MM/DD}}": "可用变数：{{name}} {{filename}} {{path}} {{folder}} {{ext}} {{index}} {{count}} {{date}} {{time}} {{datetime}} {{date:YYYY/MM/DD}}",
+  "Variables: {{name}} {{filename}} {{path}} {{folder}} {{ext}} {{index}} {{count}} {{date}} {{time}} {{datetime}} {{date:YYYY/MM/DD}}": "可用变量：{{name}} {{filename}} {{path}} {{folder}} {{ext}} {{index}} {{count}} {{date}} {{time}} {{datetime}} {{date:YYYY/MM/DD}}",
   "End of the file": "文件末尾",
   "Start of the body (after YAML)": "内文开头（YAML 之后）",
   "Very start of the file": "文件最开头",
   "Skip files that already contain this text": "已包含这段文字的文件就跳过",
-  "Save": "储存",
+  "Save": "保存",
   "Check names containing… (several words allowed)": "勾选名称包含…（可输入多个字词）",
   "Each file can have its own content (\"Own content\") and its own preview": "每个文件都可以按「单独内容」填写不同的内容，也可以单独预览",
   "Convert (preview only, files are not changed)": "转换（先预览，不会修改文件）",
@@ -4576,23 +6029,22 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Added content to {0} files": "已为 {0} 个文件添加内容",
   "Failed {0}": "失败 {0} 个",
   "Skip these (this session)": "跳过这些（本次使用期间）",
-  "Menu settings exported": "已导出选单设定",
+  "Menu settings exported": "已导出菜单设置",
   "This is not a valid JSON file": "这不是有效的 JSON 文件",
-  "This is not a menu settings file of this plugin": "这不是本插件的选单设定文件",
-  "Replace the current right-click menu settings with this file?": "要用这个文件取代目前的右键选单设定吗？",
-  "Menu settings imported": "已导入选单设定",
+  "This is not a menu settings file of this plugin": "这不是本插件的菜单设置文件",
+  "Replace the current right-click menu settings with this file?": "要用这个文件取代目前的右键菜单设置吗？",
+  "Menu settings imported": "已导入菜单设置",
   "Automation: ": "自动化：",
   "No files needed moving": "没有需要移动的文件",
   "Automation: no files need moving": "自动化：没有需要移动的文件",
-  "Default output folder": "预设输出资料夹",
-  "Built-in styles cannot be edited: duplicate one to make your own, or add a style and write your own CSS. CSS variables such as --bg, --fg, --accent are used by the built-in styles": "内建样式无法修改：可以复制一份来改，或新增样式后自己写 CSS。内建样式使用 --bg、--fg、--accent 等 CSS 变数",
+  "Default output folder": "默认输出文件夹",
+  "Built-in styles cannot be edited: duplicate one to make your own, or add a style and write your own CSS. CSS variables such as --bg, --fg, --accent are used by the built-in styles": "内建样式无法修改：可以复制一份来改，或新增样式后自己写 CSS。内建样式使用 --bg、--fg、--accent 等 CSS 变量",
   "Add style": "新增样式",
   "My style": "我的样式",
-  "Duplicate as custom style": "复制为自订样式",
+  "Duplicate as custom style": "复制为自定义样式",
   "Duplicate this style": "复制这个样式",
   "Delete this style": "删除这个样式",
-  "Mode": "模式",
-  "Semi-automatic (ask first)": "半自动（先询問）",
+  "Semi-automatic (ask first)": "半自动（先询问）",
   "Fully automatic": "全自动",
   "Month(s)": "月",
   "Day(s)": "日",
@@ -4601,27 +6053,23 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Second(s)": "秒",
   "Millisecond(s) (min. 200)": "毫秒（最小 200）",
   "Add path": "新增路径",
-  "Folder or file path": "资料夹或文件路径",
+  "Folder or file path": "文件夹或文件路径",
   "Excluded paths": "排除的路径",
-  "Run a check now": "立即检查一次",
   "Last result: ": "上次结果：",
   "Has not run yet": "尚未执行过",
-  "Run now": "立即执行",
   "Rules": "规则列表",
   "Add rule": "新增规则",
   "Delete this rule": "删除这条规则",
-  "YAML property and value": "YAML 属性与值",
   "YAML property": "YAML 属性",
   "Value(s), comma separated": "值（用逗号分隔）",
   "+ Add property": "+ 新增属性",
   "Export HTML": "导出 HTML",
   "Automation": "自动化",
-  "Export / import menu settings": "导出／导入选单设定",
-  "Save the order, switches, icons and submenus to a JSON file, or load them from one (for backup or sharing)": "把顺序、开关、图示和子选单存成 JSON 文件，或从文件载入（可用来备份或分享）",
+  "Export / import menu settings": "导出／导入菜单设置",
+  "Save the order, switches, icons and submenus to a JSON file, or load them from one (for backup or sharing)": "把顺序、开关、图标和子菜单存成 JSON 文件，或从文件载入（可用来备份或分享）",
   "Export HTML…": "导出 HTML…",
   "Batch add content…": "批量添加内容…",
   "Run automation check now": "立即执行自动化检查",
-  "Include subfolders": "包含子文件夹",
   "Folders inside the selected folders (all levels)": "选取文件夹里面的所有子文件夹（每一层）",
   "Include files inside folders": "包含文件夹内的文件",
   "Files inside the selected folders (with subfolders on, files at every level)": "选取文件夹里面的文件（同时开启子文件夹时，包含每一层的文件）",
@@ -4640,7 +6088,7 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Relative path": "相对路径（Relative Path）",
   "Tree structure": "树状结构（Tree Structure）",
   "Indented tree structure": "缩进树状结构（Indented Tree Structure）",
-  "The path of a file or folder (default: what you right-clicked). A file: create next to it. A folder: create inside it. Missing folders are created": "文件或文件夹的路径（默认为右键点选的项目）。填文件：创建在它旁边；填文件夹：创建在里面。不存在的文件夹会自动创建",
+  "The path of a file or folder (default: what you right-clicked). A file: create next to it. A folder: create inside it. Missing folders are created": "文件或文件夹的路径（默认为右键点击的项目）。填文件：创建在它旁边；填文件夹：创建在里面。不存在的文件夹会自动创建",
   "Above or below the file in the path (only when the path is a file). Takes effect with manual sorting": "放在路径中文件的上方或下方（路径是文件时才能选；手动排序时才会生效）",
   "Items will be created in the folder of this file": "项目会创建在这个文件所在的文件夹",
   "Paste a structure in any of these formats: tree (├── └── │), indented (spaces / Tab), relative paths (docs/intro.md) or absolute paths (C:\\Users\\…). A trailing / means a folder; no extension means .md; only text types are allowed (md, txt, json, canvas, base, csv, yaml, js, css, html …)": "可粘贴以下任一种格式：树状（├── └── │）、缩进（空格／Tab）、相对路径（docs/intro.md）、绝对路径（C:\\Users\\…）。结尾加 / 代表文件夹；没写扩展名时默认为 .md；只允许文本类型（md、txt、json、canvas、base、csv、yaml、js、css、html …）",
@@ -4901,7 +6349,6 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Each manager has its own right-click menu. Pick which one to edit": "每個管理區都有自己的右鍵選單，請選擇要編輯哪一個",
   "Show / hide files using this tag": "顯示／隱藏使用此標籤的文件",
   "Run search": "執行搜索",
-  "Show folders outside the vault in the file manager (read-only). Local / UNC / mapped drives need the desktop app; WebDAV (NAS, Nextcloud, cloud drives that offer WebDAV) also works on mobile. Choose per account how the password is kept (plain text, encrypted or asked every time)": "把庫以外的文件夾顯示在文件管理裡（唯讀）。本機／UNC／網路磁碟機需要電腦版；WebDAV（NAS、Nextcloud 及提供 WebDAV 的雲端）在手機上也能用。每個帳號可選擇密碼的儲存方式（純文字、加密或每次輸入）"
 });
 Object.assign(LANG_DATA['zh-CN'], {
   "Password for {0}": "{0} 的密码",
@@ -4916,7 +6363,6 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Each manager has its own right-click menu. Pick which one to edit": "每个管理区都有自己的右键菜单，请选择要编辑哪一个",
   "Show / hide files using this tag": "显示／隐藏使用此标签的文件",
   "Run search": "执行搜索",
-  "Show folders outside the vault in the file manager (read-only). Local / UNC / mapped drives need the desktop app; WebDAV (NAS, Nextcloud, cloud drives that offer WebDAV) also works on mobile. Choose per account how the password is kept (plain text, encrypted or asked every time)": "把库以外的文件夹显示在文件管理里（只读）。本机／UNC／网络驱动器需要电脑版；WebDAV（NAS、Nextcloud 及提供 WebDAV 的云端）在手机上也能用。每个账号可选择密码的保存方式（纯文本、加密或每次输入）"
 });
 Object.assign(LANG_DATA['ja'], {
   "Password for {0}": "{0} のパスワード",
@@ -4931,7 +6377,6 @@ Object.assign(LANG_DATA['ja'], {
   "Each manager has its own right-click menu. Pick which one to edit": "各管理エリアに専用の右クリックメニューがあります。編集するものを選んでください",
   "Show / hide files using this tag": "このタグを使うファイルを表示／非表示",
   "Run search": "検索を実行",
-  "Show folders outside the vault in the file manager (read-only). Local / UNC / mapped drives need the desktop app; WebDAV (NAS, Nextcloud, cloud drives that offer WebDAV) also works on mobile. Choose per account how the password is kept (plain text, encrypted or asked every time)": "保管庫の外のフォルダーをファイル管理に表示します（読み取り専用）。ローカル／UNC／ネットワークドライブはデスクトップ版が必要です。WebDAV（NAS、Nextcloud、WebDAV 対応クラウド）はモバイルでも使えます。パスワードの保存方法はアカウントごとに選べます（平文、暗号化、毎回入力）"
 });
 /* ==== [Batch 2] i18n: permissions / move & copy / EPUB ==== */
 Object.assign(LANG_DATA['zh-TW'], {
@@ -4972,10 +6417,10 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Move": "移動",
   "Copy": "複製",
   "Applies to move and backup rules": "適用於移動與備份規則",
-  "Notes: when the YAML properties match, the note is moved or copied. Files: files in a vault folder or an external path are moved or copied by name / extension. A rule can have several destinations (one move plus any copies). Only the first matching rule is applied to a note": "筆記：YAML 屬性符合時，移動或複製該筆記。文件：依名稱／副檔名，移動或複製庫內文件夾或外部路徑裡的文件。一條規則可以有多個目的地（一個移動加上任意複製）。每篇筆記只會套用第一條符合的規則",
+  "Notes: when the YAML properties match, the note is moved or copied. Files: files in a vault folder or an external path are moved or copied by name / extension. A rule can have several destinations (one move plus any copies). Only the first matching rule is applied to a note": "筆記：YAML 屬性符合時，移動或複製該筆記。文件：依名稱／擴展名，移動或複製庫內文件夾或外部路徑裡的文件。一條規則可以有多個目的地（一個移動加上任意複製）。每篇筆記只會套用第一條符合的規則",
   "File filter": "文件篩選",
   "e.g. jpg, png, *.pdf, report*": "例如 jpg, png, *.pdf, report*",
-  "Empty = all files. A word without a dot is an extension; * and ? work as wildcards": "留空 = 全部文件。不含點的字詞視為副檔名；* 和 ? 可當萬用字元",
+  "Empty = all files. A word without a dot is an extension; * and ? work as wildcards": "留空 = 全部文件。不含點的字詞視為擴展名；* 和 ? 可當萬用字元",
   "Include subfolders": "包含子文件夾",
   "Keep the subfolder structure": "保持子文件夾結構",
   "Rule type": "規則類型",
@@ -4983,11 +6428,9 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Files (can use external paths)": "文件（可使用外部路徑）",
   "Source folder (vault or external path)": "來源文件夾（庫內或外部路徑）",
   "Destinations": "目的地",
-  "Only the first Move is moved; the other ones are copied": "只有第一個「移動」會移動，其他的會當作複製",
   "+ Add destination": "+ 添加目的地",
   "Export MD/EPUB…": "匯出 MD/EPUB…",
   "Export MD/EPUB ({0} notes)": "匯出 MD/EPUB（{0} 篇筆記）",
-  "Format": "格式",
   "EPUB: each note becomes a chapter (images are included, videos and audio are left out). Separate export = one book per note; combined = one book": "EPUB：每篇筆記成為一個章節（包含圖片，影片和音頻不會放入）。分別匯出 = 每篇筆記一本書；合併匯出 = 全部放進一本書",
   "Author (EPUB)": "作者（EPUB）",
   "Exported {0} EPUB files": "已匯出 {0} 個 EPUB"
@@ -5030,7 +6473,7 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Move": "移动",
   "Copy": "复制",
   "Applies to move and backup rules": "适用于移动与备份规则",
-  "Notes: when the YAML properties match, the note is moved or copied. Files: files in a vault folder or an external path are moved or copied by name / extension. A rule can have several destinations (one move plus any copies). Only the first matching rule is applied to a note": "笔记：YAML 属性符合时，移动或复制该笔记。文件：按名称／扩展名，移动或复制库内文件夹或外部路径里的文件。一条规则可以有多个目的地（一个移动加上任意复制）。每篇笔记只会套用第一条符合的规则",
+  "Notes: when the YAML properties match, the note is moved or copied. Files: files in a vault folder or an external path are moved or copied by name / extension. A rule can have several destinations (one move plus any copies). Only the first matching rule is applied to a note": "笔记：YAML 属性符合时，移动或复制该笔记。文件：按名称／扩展名，移动或复制库内文件夹或外部路径里的文件。一条规则可以有多个目的地（一个移动加上任意复制）。每篇笔记只会应用第一条符合的规则",
   "File filter": "文件筛选",
   "e.g. jpg, png, *.pdf, report*": "例如 jpg, png, *.pdf, report*",
   "Empty = all files. A word without a dot is an extension; * and ? work as wildcards": "留空 = 全部文件。不含点的词视为扩展名；* 和 ? 可当通配符",
@@ -5041,11 +6484,9 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Files (can use external paths)": "文件（可使用外部路径）",
   "Source folder (vault or external path)": "来源文件夹（库内或外部路径）",
   "Destinations": "目的地",
-  "Only the first Move is moved; the other ones are copied": "只有第一个“移动”会移动，其他的会当作复制",
   "+ Add destination": "+ 添加目的地",
   "Export MD/EPUB…": "导出 MD/EPUB…",
   "Export MD/EPUB ({0} notes)": "导出 MD/EPUB（{0} 篇笔记）",
-  "Format": "格式",
   "EPUB: each note becomes a chapter (images are included, videos and audio are left out). Separate export = one book per note; combined = one book": "EPUB：每篇笔记成为一个章节（包含图片，视频和音频不会放入）。分别导出 = 每篇笔记一本书；合并导出 = 全部放进一本书",
   "Author (EPUB)": "作者（EPUB）",
   "Exported {0} EPUB files": "已导出 {0} 个 EPUB"
@@ -5099,7 +6540,6 @@ Object.assign(LANG_DATA['ja'], {
   "Files (can use external paths)": "ファイル（外部パス可）",
   "Source folder (vault or external path)": "元フォルダー（保管庫または外部パス）",
   "Destinations": "移動先",
-  "Only the first Move is moved; the other ones are copied": "最初の「移動」だけが移動され、他はコピーになります",
   "+ Add destination": "+ 移動先を追加",
   "Export MD/EPUB…": "MD/EPUB をエクスポート…",
   "Export MD/EPUB ({0} notes)": "MD/EPUB をエクスポート（{0} 件のノート）",
@@ -5129,7 +6569,7 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Search items…": "搜索项目…",
   "Before it": "放在它之前",
   "After it": "放在它之后",
-  "Click an item to place \"{0}\" before or after it. Arrow keys also work": "点选一个项目，把“{0}”放在它之前或之后；也可以用方向键",
+  "Click an item to place \"{0}\" before or after it. Arrow keys also work": "点击一个项目，把“{0}”放在它之前或之后；也可以用方向键",
   "To the top": "移到最上",
   "Up one": "上移一格",
   "Down one": "下移一格",
@@ -5199,7 +6639,7 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Cover image": "封面图片",
   "This image: {0} × {1} px": "这张图片：{0} × {1} px",
   "It is small, so the cover may look blurry": "图片偏小，封面可能会模糊",
-  "Drag the image to move it; scroll or use the slider to zoom": "拖动图片移动位置；滚轮或滑杆缩放",
+  "Drag the image to move it; scroll or use the slider to zoom": "拖动图片移动位置；滚轮或滑块缩放",
   "Zoom": "缩放",
   "Fill the cover": "填满封面",
   "Fit the whole image": "完整显示图片",
@@ -5282,7 +6722,7 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Color (HEX)": "顏色 (HEX)",
   "Color channels": "色彩通道",
   "Colorize (keep lightness)": "上色（保留明度）",
-  "Colors": "顏色數",
+  "Colors": "顏色",
   "Combine & split": "拼接與分割",
   "Composite & stack": "合成與堆疊",
   "Connected to the border": "與邊緣相連的區域",
@@ -5293,7 +6733,6 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Create composite": "建立合成圖",
   "Create stitched image": "建立拼接圖",
   "Crop": "裁切",
-  "Custom model": "自訂模型",
   "Darken": "變暗",
   "Darkest pixel": "最暗像素",
   "Difference": "差異化",
@@ -5306,7 +6745,7 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Draw on the image to choose where the effect goes": "在圖片上拖動，選擇要套用效果的位置",
   "Edge softness": "邊緣柔化",
   "Ellipse": "橢圓",
-  "End": "末端",
+  "End": "終點",
   "Eraser": "橡皮擦",
   "Estimate file size": "預估文件大小",
   "Estimated size: {0}": "預估大小：{0}",
@@ -5335,7 +6774,6 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Horizontal strip": "橫向排列",
   "Hue": "色相",
   "Hue (H)": "色相 (H)",
-  "IS-Net general (170 MB, best)": "IS-Net 通用（170 MB，效果最好）",
   "Image": "圖片",
   "Image editor": "圖片編輯器",
   "Image position": "圖片位置",
@@ -5365,29 +6803,26 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Method": "方式",
   "Mirror horizontally": "左右鏡像",
   "Mode": "模式",
-  "Model": "模型",
   "Mosaic": "馬賽克",
   "Mosaic tiles": "馬賽克磚",
   "Move left": "左移",
   "Move right": "右移",
   "Multiply": "色彩增值",
   "Name suffix": "文件名後綴",
-  "New file next to the original": "在原檔旁另存新檔",
+  "New file next to the original": "在原文件旁另存新文件",
   "No editable images selected": "沒有可編輯的圖片",
   "Normal": "一般",
   "Opacity": "不透明度",
   "Original": "原始比例",
   "Outline": "描邊",
   "Overlay": "覆蓋",
-  "Overwrite the original": "覆蓋原檔",
-  "Overwriting only happens when the format stays the same; otherwise a new file is created": "只有格式相同時才會覆蓋原檔，否則會另存新檔",
+  "Overwrite the original": "覆蓋原文件",
+  "Overwriting only happens when the format stays the same; otherwise a new file is created": "只有格式相同時才會覆蓋原文件，否則會另存新文件",
   "Paint with a brush": "用筆刷塗抹",
   "Pen": "畫筆",
   "Percent": "百分比",
   "Pixelate": "像素化",
-  "Pixels": "像素",
   "Position": "位置",
-  "Preview": "預覽",
   "Quality": "品質",
   "Range": "範圍",
   "Rectangle": "矩形",
@@ -5418,7 +6853,6 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Select all": "全選",
   "Select an area first": "請先選擇範圍",
   "Shadow": "陰影",
-  "Silueta (43 MB, better)": "Silueta（43 MB，較好）",
   "Size (% of width)": "大小（佔寬度 %）",
   "Soft edges": "柔邊",
   "Soft light": "柔光",
@@ -5432,7 +6866,6 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Target size (KB, 0 = off)": "目標大小（KB，0 = 關閉）",
   "Text": "文字",
   "The effect covers the whole image": "效果會套用到整張圖片",
-  "The first run downloads the model and the ONNX runtime (cached afterwards, works offline). Needs the desktop app": "第一次使用會下載模型與 ONNX 執行環境（之後會快取，可離線使用）。需要桌面版",
   "Tile across the image": "鋪滿整張圖片",
   "Tile spacing": "鋪排間距",
   "Tiles are added as new images; export them from the Export tab": "分割後的小圖會添加為圖片，請到「匯出」分頁儲存",
@@ -5442,13 +6875,11 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Tolerance": "容差",
   "Top": "上",
   "Top → bottom": "上 → 下",
-  "URL or local .onnx path (optional)": "網址或本機 .onnx 路徑（選填）",
   "Undo": "復原",
   "Undo stroke": "復原一筆",
   "Uses the checked images, in the order shown in the bottom bar, as frames": "使用勾選的圖片，依下方順序當作每一格",
-  "U²-Netp (4.7 MB, fast)": "U²-Netp（4.7 MB，快）",
   "Vertical strip": "縱向排列",
-  "Watermark": "水印",
+  "Watermark": "浮水印",
   "When several images are cropped at once, a ratio crops each image around its center": "同時裁切多張圖片時，選了比例就會各自以中心裁切",
   "Whole image": "整張圖片",
   "Width": "寬度",
@@ -5458,7 +6889,6 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Working…": "處理中…",
   "Zoom in": "放大",
   "Zoom out": "縮小",
-  "custom model": "自訂模型",
   "Exposure": "曝光",
   "Brightness": "亮度",
   "Contrast": "對比度",
@@ -5470,15 +6900,15 @@ Object.assign(LANG_DATA['zh-TW'], {
 Object.assign(LANG_DATA['zh-CN'], {
   "90° left": "向左转 90°",
   "90° right": "向右转 90°",
-  "A vault folder": "库内的指定资料夹",
-  "AI (neural network)": "AI（神经网路）",
+  "A vault folder": "库内的指定文件夹",
+  "AI (neural network)": "AI（神经网络）",
   "AI background removal failed: {0}": "AI 去背失败：{0}",
-  "AI cache cleared": "已清除 AI 快取",
+  "AI cache cleared": "已清除 AI 缓存",
   "Adjust": "调整",
   "Alignment": "对齐",
   "Also enlarge smaller images": "较小的图片也放大",
   "Angle": "角度",
-  "Apply edits to all checked images": "编辑套用到所有勾选的图片",
+  "Apply edits to all checked images": "编辑应用到所有勾选的图片",
   "Area": "范围",
   "Arrow": "箭头",
   "Aspect ratio": "长宽比",
@@ -5509,38 +6939,37 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Choose an image…": "选择图片…",
   "Chroma (C)": "彩度 (C)",
   "Clear": "清除",
-  "Clear AI cache": "清除 AI 快取",
+  "Clear AI cache": "清除 AI 缓存",
   "Clear areas": "清除范围",
   "Click the image to read a pixel's color": "点击图片可读取该点的颜色",
   "Color": "颜色",
   "Color (HEX)": "颜色 (HEX)",
   "Color channels": "色彩通道",
   "Colorize (keep lightness)": "上色（保留明度）",
-  "Colors": "颜色数",
+  "Colors": "颜色",
   "Combine & split": "拼接与分割",
   "Composite & stack": "合成与堆叠",
   "Connected to the border": "与边缘相连的区域",
   "Copied": "已复制",
   "Copy one half onto the other half as a mirror image": "把一半以镜像复制到另一半",
-  "Copy to clipboard": "复制到剪贴簿",
+  "Copy to clipboard": "复制到剪贴板",
   "Create GIF": "制作 GIF",
   "Create composite": "建立合成图",
   "Create stitched image": "建立拼接图",
   "Crop": "裁切",
-  "Custom model": "自订模型",
   "Darken": "变暗",
   "Darkest pixel": "最暗像素",
   "Difference": "差异化",
-  "Discard the unsaved edits?": "尚有未储存的编辑，确定要放弃吗？",
+  "Discard the unsaved edits?": "尚有未保存的编辑，确定要放弃吗？",
   "Dithering (smoother colors)": "抖色（颜色更平滑）",
-  "Double-click a label to reset that slider": "双击标签可重设该滑杆",
+  "Double-click a label to reset that slider": "双击标签可重置该滑块",
   "Downloading {0}…": "正在下载 {0}…",
-  "Drag a rectangle": "拖曳矩形",
+  "Drag a rectangle": "拖动矩形",
   "Draw": "绘制",
-  "Draw on the image to choose where the effect goes": "在图片上拖曳，选择要套用效果的位置",
+  "Draw on the image to choose where the effect goes": "在图片上拖动，选择要应用效果的位置",
   "Edge softness": "边缘柔化",
   "Ellipse": "椭圆",
-  "End": "末端",
+  "End": "终点",
   "Eraser": "橡皮擦",
   "Estimate file size": "预估文件大小",
   "Estimated size: {0}": "预估大小：{0}",
@@ -5549,27 +6978,26 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Failed on {0}: {1}": "{0} 处理失败：{1}",
   "Fill": "填色",
   "Fill shapes": "填满图形",
-  "Fit to window": "符合视窗",
+  "Fit to window": "符合窗口",
   "Fit within": "限制在范围内",
   "Flip & mirror": "翻转与镜像",
   "Flip vertically": "上下翻转",
-  "Font": "字型",
+  "Font": "字体",
   "Format": "格式",
   "Format & compression": "格式与压缩",
   "Frame delay": "每格延迟",
   "Free": "自由",
   "From color (HEX)": "原颜色 (HEX)",
-  "GIF saved: {0} ({1})": "GIF 已储存：{0}（{1}）",
+  "GIF saved: {0} ({1})": "GIF 已保存：{0}（{1}）",
   "Gap": "间距",
   "Green": "绿",
   "Grid": "网格",
   "Height": "高度",
-  "Highlighter": "萤光笔",
+  "Highlighter": "荧光笔",
   "Hold to compare with the original": "按住可对照原图",
   "Horizontal strip": "横向排列",
   "Hue": "色相",
   "Hue (H)": "色相 (H)",
-  "IS-Net general (170 MB, best)": "IS-Net 通用（170 MB，效果最好）",
   "Image": "图片",
   "Image editor": "图片编辑器",
   "Image position": "图片位置",
@@ -5599,7 +7027,6 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Method": "方式",
   "Mirror horizontally": "左右镜像",
   "Mode": "模式",
-  "Model": "模型",
   "Mosaic": "马赛克",
   "Mosaic tiles": "马赛克砖",
   "Move left": "左移",
@@ -5619,10 +7046,8 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Pen": "画笔",
   "Percent": "百分比",
   "Pixelate": "像素化",
-  "Pixels": "像素",
   "Position": "位置",
-  "Preview": "预览",
-  "Quality": "品质",
+  "Quality": "质量",
   "Range": "范围",
   "Rectangle": "矩形",
   "Red": "红",
@@ -5639,20 +7064,19 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Rotation": "旋转角度",
   "Rows": "列数",
   "Saturation": "饱和度",
-  "Save as": "储存方式",
-  "Save checked images ({0})": "储存勾选的图片（{0}）",
-  "Save current image": "储存目前图片",
-  "Save failed ({0}): {1}": "储存失败（{0}）：{1}",
-  "Save to": "储存位置",
-  "Saved {0} images": "已储存 {0} 张图片",
-  "Saved: {0}": "已储存：{0}",
-  "Saving…": "正在储存…",
+  "Save as": "保存方式",
+  "Save checked images ({0})": "保存勾选的图片（{0}）",
+  "Save current image": "保存目前图片",
+  "Save failed ({0}): {1}": "保存失败（{0}）：{1}",
+  "Save to": "保存位置",
+  "Saved {0} images": "已保存 {0} 张图片",
+  "Saved: {0}": "已保存：{0}",
+  "Saving…": "正在保存…",
   "Scale": "缩放比例",
   "Screen": "滤色",
   "Select all": "全选",
   "Select an area first": "请先选择范围",
   "Shadow": "阴影",
-  "Silueta (43 MB, better)": "Silueta（43 MB，较好）",
   "Size (% of width)": "大小（占宽度 %）",
   "Soft edges": "柔边",
   "Soft light": "柔光",
@@ -5665,34 +7089,30 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Symmetric mirror": "对称镜像",
   "Target size (KB, 0 = off)": "目标大小（KB，0 = 关闭）",
   "Text": "文字",
-  "The effect covers the whole image": "效果会套用到整张图片",
-  "The first run downloads the model and the ONNX runtime (cached afterwards, works offline). Needs the desktop app": "第一次使用会下载模型与 ONNX 执行环境（之后会快取，可离线使用）。需要桌面版",
+  "The effect covers the whole image": "效果会应用到整张图片",
   "Tile across the image": "铺满整张图片",
   "Tile spacing": "铺排间距",
-  "Tiles are added as new images; export them from the Export tab": "分割后的小图会新增为图片，请到「汇出」分页储存",
+  "Tiles are added as new images; export them from the Export tab": "分割后的小图会新增为图片，请到「导出」分页保存",
   "Tint with a color": "用颜色覆盖",
   "To a size": "到指定尺寸",
   "To color (HEX)": "目标颜色 (HEX)",
   "Tolerance": "容差",
   "Top": "上",
   "Top → bottom": "上 → 下",
-  "URL or local .onnx path (optional)": "网址或本机 .onnx 路径（选填）",
   "Undo": "复原",
   "Undo stroke": "复原一笔",
   "Uses the checked images, in the order shown in the bottom bar, as frames": "使用勾选的图片，依下方顺序当作每一格",
-  "U²-Netp (4.7 MB, fast)": "U²-Netp（4.7 MB，快）",
   "Vertical strip": "纵向排列",
   "Watermark": "水印",
   "When several images are cropped at once, a ratio crops each image around its center": "同时裁切多张图片时，选了比例就会各自以中心裁切",
   "Whole image": "整张图片",
   "Width": "宽度",
-  "Will be applied to the current image only": "只会套用到目前这张图片",
-  "Will be applied to {0} checked images": "会套用到 {0} 张勾选的图片",
+  "Will be applied to the current image only": "只会应用到目前这张图片",
+  "Will be applied to {0} checked images": "会应用到 {0} 张勾选的图片",
   "With several images and aspect ratio kept, every image gets this width": "多张图片且保持长宽比时，每张都会缩放成这个宽度",
   "Working…": "处理中…",
   "Zoom in": "放大",
   "Zoom out": "缩小",
-  "custom model": "自订模型",
   "Exposure": "曝光",
   "Brightness": "亮度",
   "Contrast": "对比度",
@@ -5703,16 +7123,16 @@ Object.assign(LANG_DATA['zh-CN'], {
 });
 /* ==== [Image editor] i18n (convert-then-apply) ==== */
 Object.assign(LANG_DATA['zh-TW'], {
-  "Convert": "轉換",
+  "Convert": "轉化",
   "Converting {0} images…": "正在轉換 {0} 張圖片…",
   "Converted — not applied yet ({0} step(s), {1} image(s))": "已轉換，尚未套用（{0} 個步驟，{1} 張圖片）",
   "Apply or cancel the pending conversion first": "請先套用或取消目前的轉換"
 });
 Object.assign(LANG_DATA['zh-CN'], {
-  "Convert": "转换",
+  "Convert": "转化",
   "Converting {0} images…": "正在转换 {0} 张图片…",
-  "Converted — not applied yet ({0} step(s), {1} image(s))": "已转换，尚未套用（{0} 个步骤，{1} 张图片）",
-  "Apply or cancel the pending conversion first": "请先套用或取消目前的转换"
+  "Converted — not applied yet ({0} step(s), {1} image(s))": "已转换，尚未应用（{0} 个步骤，{1} 张图片）",
+  "Apply or cancel the pending conversion first": "请先应用或取消目前的转换"
 });
 /* ==== [Image editor] i18n (steps, text, numbering) ==== */
 Object.assign(LANG_DATA['zh-TW'], {
@@ -5750,17 +7170,17 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Click the image to place the text; click a stroke in the list to edit it": "点击图片放置文字；点清单中的项目可修改",
   "Click to view the result at this step": "点击可查看此步骤的结果",
   "Diamond": "菱形",
-  "Drag a stroke on the image to move it, or pick one from the list": "在图片上拖曳项目即可移动，或从清单中选取",
-  "Filled circle": "实心圓",
+  "Drag a stroke on the image to move it, or pick one from the list": "在图片上拖动项目即可移动，或从清单中选取",
+  "Filled circle": "实心圆",
   "Filled square": "实心方块",
   "Line spacing": "行距",
   "Move / select": "移动／选取",
   "Next number": "下一个序号",
-  "Nothing drawn yet": "尚未繪製任何東西",
-  "Number color": "數字颜色",
-  "Number only": "只有數字",
-  "Outline color": "描邊颜色",
-  "Outlined circle": "空心圓",
+  "Nothing drawn yet": "尚未绘制任何东西",
+  "Number color": "数字颜色",
+  "Number only": "只有数字",
+  "Outline color": "描边颜色",
+  "Outlined circle": "空心圆",
   "Outlined square": "空心方块",
   "Remove this stroke": "取消这一笔",
   "Renumber in order": "依顺序重新编号",
@@ -5786,13 +7206,13 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Custom width of this column…": "自訂此欄寬度…",
   "Draw at least one cell": "請至少畫一個格子",
   "Expand the canvas when a layer goes outside it": "圖層超出時自動擴大畫布",
-  "Extension (e.g. md)": "副檔名（例如 md）",
+  "Extension (e.g. md)": "擴展名（例如 md）",
   "Fill (crop the overflow)": "填滿（裁掉超出部分）",
   "Filled: compares \"left value ⟨operator⟩ property value\". Empty: compares \"property value ⟨operator⟩ right value\". For a range, left = from and right = to": "有填：比較「左邊的值 ⟨比較⟩ 屬性值」。留空：比較「屬性值 ⟨比較⟩ 右邊的值」。範圍：左 = 起、右 = 迄",
   "Fit in cell": "放入格子的方式",
   "Fit to bottom layer": "配合最底層大小",
   "Follow the note's location automatically": "自動跟隨到該筆記位置",
-  "Give a single extension its own icon (e.g. md, png, pdf). Takes priority over \"File icons by type\" above. Empty by default": "為單一副檔名指定圖示（例如 md、png、pdf），優先於上方「依文件類型指定圖示」。預設為空",
+  "Give a single extension its own icon (e.g. md, png, pdf). Takes priority over \"File icons by type\" above. Empty by default": "為單一擴展名指定圖示（例如 md、png、pdf），優先於上方「依文件類型指定圖示」。預設為空",
   "Layout: YAML property on the first line; second line = left value, operator, right value. Range example: 2026-01-01 ≤ date property ≤ 2026-12-31": "版面：第一行是 YAML 屬性；第二行是左邊的值、比較、右邊的值。範圍例：2026-01-01 ≤ 日期屬性 ≤ 2026-12-31",
   "Left value (optional)": "左邊的值（可留空）",
   "Move to a higher layer": "移到上一層",
@@ -6006,7 +7426,6 @@ Object.assign(LANG_DATA['zh-CN'], {
  "Custom order (drag or right-click)": "自定义顺序（拖动或右键）",
  "Element appearance": "元素外观",
  "Info style": "信息样式",
- "Default: plain text (as now). Boxed: every extension / time / size / count / YAML item sits in a rounded box tinted with its color": "默认：纯文字（和现在一样）。方框：扩展名／时间／大小／数量／YAML 每项都放进带其颜色的圆角方框",
  "Boxed": "方框",
  "{0}: color": "{0}：颜色",
  "{0}: position and overflow": "{0}：位置与溢出",
@@ -6034,7 +7453,6 @@ Object.assign(LANG_DATA['zh-CN'], {
  "= (any of the values)": "=（符合任一值）",
  "> < ≥ ≤ compare numbers, dates (2026-12-05), times (09:30). Relative dates: today, now+3d, today-1w. With these operators only the first value is used": "> < ≥ ≤ 可比较数字、日期（2026-12-05）、时间（09:30）。相对日期：today、now+3d、today-1w。使用这些比较符时只取第一个值",
  "Exclude (one per line: sub-folder, sub-file, name, or a pattern with * ?)": "排除（每行一个：子文件夹、子文件、名称，或含 * ? 的模式）",
- "Move attachments with the note": "附件随笔记一起移动",
  "Attachments that other notes also use are copied instead of moved": "其他笔记也在使用的附件会改为复制而不是移动",
  "A file with the same name exists": "已存在同名文件",
  "\"{0}\" already exists at the destination. What should be done?": "目标位置已存在“{0}”。要如何处理？",
@@ -6050,7 +7468,6 @@ Object.assign(LANG_DATA['zh-CN'], {
  "If a same-name file exists": "如果已有同名文件",
  "Ask (default)": "询问（默认）",
  "Add a number (1, 2, 3 …)": "加上编号（1、2、3 …）",
- "Change a YAML value": "修改 YAML 值",
  "Tokens: {name} {ext} {date} {time} {datetime} {date:YYYYMMDD} {seq} {seq:3} {prop:key} {folder}. Empty name rule = keep the name": "可用标记：{name} {ext} {date} {time} {datetime} {date:YYYYMMDD} {seq} {seq:3} {prop:key} {folder}。名称规则留空 = 保留原名",
  "Created time": "创建时间",
  "Counts (folder statistics)": "统计（文件夹数量）",
@@ -6068,7 +7485,6 @@ Object.assign(LANG_DATA['zh-CN'], {
  "Code / data": "代码 / 数据",
  "Office documents": "Office 文档",
  "Folder name": "文件夹名称",
- "File info (created time, size)": "文件信息（创建时间、大小）",
  "Default (follow \"File info position\")": "默认（跟随“文件信息位置”）",
  "After the name": "名称之后",
  "Below the name": "名称下方",
@@ -6352,7 +7768,6 @@ Object.assign(LANG_DATA['ja'], {
  "Custom order (drag or right-click)": "カスタム順（ドラッグまたは右クリック）",
  "Element appearance": "要素の外観",
  "Info style": "情報のスタイル",
- "Default: plain text (as now). Boxed: every extension / time / size / count / YAML item sits in a rounded box tinted with its color": "既定：プレーンテキスト（現状どおり）。ボックス：拡張子・時間・サイズ・件数・YAML の各項目を、その色で色付けした角丸ボックスに入れます",
  "Boxed": "ボックス",
  "{0}: color": "{0}：色",
  "{0}: position and overflow": "{0}：位置とはみ出し",
@@ -6422,15 +7837,12 @@ Object.assign(LANG_DATA['ja'], {
  "Folders or files to search. \"/\" = the whole vault (default). Empty list = the whole vault. Switch a path off to skip it": "検索するフォルダまたはファイル。「/」= 保管庫全体（既定）。空のリスト = 保管庫全体。スキップしたいパスはオフにします",
  "Excluded paths": "除外パス",
  "Folders or files that are never searched or moved": "検索も移動もされないフォルダまたはファイル",
- "Run a check now": "今すぐチェックを実行",
  "Last result: ": "前回の結果：",
  "Has not run yet": "まだ実行されていません",
- "Run now": "今すぐ実行",
  "Rules": "ルール",
  "Add rule": "ルールを追加",
  "Switch": "スイッチ",
  "Rule name": "ルール名",
- "YAML property and value": "YAML プロパティと値",
  "OR (or)": "OR（または）",
  "AND (and)": "AND（かつ）",
  "YAML property": "YAML プロパティ",
@@ -6443,7 +7855,6 @@ Object.assign(LANG_DATA['ja'], {
  "Source scope (folder / file)": "対象範囲（フォルダ / ファイル）",
  "Empty = all search paths": "空 = すべての検索パス",
  "Exclude (one per line: sub-folder, sub-file, name, or a pattern with * ?)": "除外（1 行に 1 つ：サブフォルダ、サブファイル、名前、または * ? を使ったパターン）",
- "Move attachments with the note": "添付ファイルをノートと一緒に移動",
  "Attachments that other notes also use are copied instead of moved": "他のノートでも使われている添付ファイルは、移動ではなくコピーされます",
  "Follow the setting above": "上の設定に従う",
  "Active note only (the note being edited)": "アクティブなノートのみ（編集中のノート）",
@@ -6473,7 +7884,6 @@ Object.assign(LANG_DATA['ja'], {
  "If a same-name file exists": "同名のファイルがある場合",
  "Ask (default)": "確認する（既定）",
  "Add a number (1, 2, 3 …)": "番号を付ける（1、2、3 …）",
- "Change a YAML value": "YAML の値を変更",
  "Tokens: {name} {ext} {date} {time} {datetime} {date:YYYYMMDD} {seq} {seq:3} {prop:key} {folder}. Empty name rule = keep the name": "トークン：{name} {ext} {date} {time} {datetime} {date:YYYYMMDD} {seq} {seq:3} {prop:key} {folder}。名前のルールが空 = 名前をそのまま使用",
  "Created time": "作成日時",
  "Counts (folder statistics)": "件数（フォルダ統計）",
@@ -6518,7 +7928,6 @@ Object.assign(LANG_DATA['ja'], {
  "File name": "ファイル名",
  "Exported to {0}": "{0} に書き出しました",
  "{0} records": "{0} 件",
- "Compare": "比較",
  "This item no longer exists": "この項目はもう存在しません",
  "No records": "記録なし",
  "Show more ({0} left)": "さらに表示（残り {0} 件）",
@@ -6587,7 +7996,6 @@ Object.assign(LANG_DATA['ja'], {
  "Start working after a delay": "遅延後に開始",
  "Check interval": "チェック間隔",
  "How often backup rules look for modified files. Each rule can follow this or use its own": "バックアップルールが変更されたファイルを探す頻度。各ルールはこれに従うか、独自に設定できます",
- "Run backup now": "今すぐバックアップを実行",
  "Backup rules": "バックアップルール",
  "Files modified since the rule was created (or last backed up) are copied. Source and destination can be vault folders or external paths added in the settings (writing needs the Write / Modify permission). Press ✓ to check a location": "ルール作成後（または前回のバックアップ後）に変更されたファイルがコピーされます。元と先は保管庫のフォルダか、設定で追加した外部パスにできます（書き込みには書き込み／変更の権限が必要）。✓ を押すと場所を確認できます",
  "When a file is modified and matches (optional)": "ファイルが変更され、一致したとき（任意）",
@@ -6631,7 +8039,6 @@ Object.assign(LANG_DATA['ja'], {
  "No editable images selected": "編集できる画像が選択されていません",
  "Downloading {0}…": "{0} をダウンロード中…",
  "AI cache cleared": "AI キャッシュを消去しました",
- "custom model": "カスタムモデル",
  "Image editor": "画像エディタ",
  "Undo": "元に戻す",
  "Redo": "やり直す",
@@ -6678,7 +8085,6 @@ Object.assign(LANG_DATA['ja'], {
  "Symmetric mirror": "対称ミラー",
  "Copy one half onto the other half as a mirror image": "片側をもう片側にミラーコピーします",
  "Percent": "パーセント",
- "Pixels": "ピクセル",
  "Fit within": "範囲内に収める",
  "Scale": "拡大縮小",
  "Width": "幅",
@@ -6759,11 +8165,7 @@ Object.assign(LANG_DATA['ja'], {
  "Draw on the image to choose where the effect goes": "画像上に描いて効果の範囲を選択",
  "AI (neural network)": "AI（ニューラルネットワーク）",
  "By color": "色で",
- "Model": "モデル",
- "Custom model": "カスタムモデル",
- "URL or local .onnx path (optional)": "URL またはローカルの .onnx パス（任意）",
  "Soft edges": "エッジをぼかす",
- "The first run downloads the model and the ONNX runtime (cached afterwards, works offline). Needs the desktop app": "初回はモデルと ONNX ランタイムをダウンロードします（以降はキャッシュされオフラインで動作）。デスクトップ版アプリが必要です",
  "AI background removal failed: {0}": "AI による背景削除に失敗しました：{0}",
  "Clear AI cache": "AI キャッシュを消去",
  "Range": "範囲",
@@ -6789,7 +8191,7 @@ Object.assign(LANG_DATA['ja'], {
  "Target size (KB, 0 = off)": "目標サイズ（KB、0 = オフ）",
  "Background for transparency": "透明部分の背景",
  "Reduce colors (PNG-8, smaller file)": "色数を減らす（PNG-8、ファイルが小さくなります）",
- "Colors": "色数",
+ "Colors": "色",
  "Longest side (px, 0 = off)": "長辺（px、0 = オフ）",
  "Estimate file size": "ファイルサイズを見積もる",
  "Estimated size: {0}": "推定サイズ：{0}",
@@ -6883,7 +8285,6 @@ Object.assign(LANG_DATA['ja'], {
  "Archives": "アーカイブ",
  "Office documents": "Office 文書",
  "Folder name": "フォルダ名",
- "File info (created time, size)": "ファイル情報（作成日時、サイズ）",
  "Default (follow \"File info position\")": "既定（「ファイル情報の位置」に従う）",
  "After the name": "名前の後",
  "Below the name": "名前の下",
@@ -6936,7 +8337,6 @@ Object.assign(LANG_DATA['ja'], {
  "Difference": "差の絶対値",
  "Eraser": "消しゴム",
  "Highlighter": "蛍光ペン",
- "IS-Net general (170 MB, best)": "IS-Net 汎用（170 MB、最高品質）",
  "Left → right": "左 → 右",
  "Lighten": "比較（明）",
  "Multiply": "乗算",
@@ -6946,10 +8346,8 @@ Object.assign(LANG_DATA['ja'], {
  "Right → left": "右 → 左",
  "Rotate & flip": "回転と反転",
  "Screen": "スクリーン",
- "Silueta (43 MB, better)": "Silueta（43 MB、高品質）",
  "Soft light": "ソフトライト",
  "Top → bottom": "上 → 下",
- "U²-Netp (4.7 MB, fast)": "U²-Netp（4.7 MB、高速）",
  "Exposure": "露出",
  "Brightness": "明るさ",
  "Contrast": "コントラスト",
@@ -7289,7 +8687,7 @@ Object.assign(LANG_DATA['zh-TW'], {
  "Link format: notes (md)": "連結格式：筆記（md）",
  "Link format: PDF": "連結格式：PDF",
  "Link format: other files": "連結格式：其他文件",
- "Tokens: {name} (with extension) {stem} (without) {ext} {path}. Used with relative / absolute paths": "可用標記：{name}（含副檔名）{stem}（不含）{ext} {path}。用於相對／絕對路徑",
+ "Tokens: {name} (with extension) {stem} (without) {ext} {path}. Used with relative / absolute paths": "可用標記：{name}（含擴展名）{stem}（不含）{ext} {path}。用於相對／絕對路徑",
  "Reset to default": "重置為預設"
 });
 Object.assign(LANG_DATA['zh-CN'], {
@@ -7357,7 +8755,7 @@ Object.assign(LANG_DATA['zh-CN'], {
 Object.assign(LANG_DATA['ja'], {
  "Group": "グループ",
  "Group by": "グループ化",
- "Filter": "フィルタ",
+ "Filter": "フィルター",
  "Show": "表示",
  "Display": "表示"
 });
@@ -7814,10 +9212,7 @@ LANG_DATA['de'] = {
  "Rules": "Regeln",
  "Run": "Ausführen",
  "Run Templater syntax": "Templater-Syntax ausführen",
- "Run a check now": "Jetzt prüfen",
- "Run backup now": "Sicherung jetzt ausführen",
  "Run checked actions": "Markierte Aktionen ausführen",
- "Run now": "Jetzt ausführen",
  "Save": "Speichern",
  "Save as preset": "Als Voreinstellung speichern",
  "Save as template": "Als Vorlage speichern",
@@ -8286,10 +9681,7 @@ LANG_DATA['ru'] = {
  "Rules": "Правила",
  "Run": "Выполнить",
  "Run Templater syntax": "Выполнить синтаксис Templater",
- "Run a check now": "Проверить сейчас",
- "Run backup now": "Запустить резервное копирование",
  "Run checked actions": "Выполнить отмеченные действия",
- "Run now": "Выполнить сейчас",
  "Save": "Сохранить",
  "Save as preset": "Сохранить как пресет",
  "Save as template": "Сохранить как шаблон",
@@ -8404,7 +9796,7 @@ LANG_DATA['ru'] = {
 Object.assign(LANG_DATA['zh-TW'], {
   "Previous match": "上一個結果", "Next match": "下一個結果", "Highlight matched text": "高亮搜索到的文字", "Tree line style (click to switch)": "樹狀線樣式（點擊切換）",
   "Theme switch animation": "主題切換動畫", "Auto (smooth)": "自動（流暢優先）", "Circular wipe": "圓形擴散", "Fade": "淡入淡出", "None (instant)": "無（立即切換）",
-  "Open trash folder": "開啟垃圾桶文件夾", "Open the .trash folder in the system file manager": "用系統檔案管理員開啟 .trash 文件夾", "Preview": "預覽", "Show in system file manager": "在系統檔案管理員中顯示",
+  "Open trash folder": "開啟垃圾桶文件夾", "Open the .trash folder in the system file manager": "用系統文件管理器開啟 .trash 文件夾", "Preview": "預覽", "Show in system file manager": "在系統文件管理器中顯示",
   "Opening the folder is only available on desktop": "只有桌面版可以開啟系統文件夾", "This file cannot be previewed": "無法預覽這個文件", "This file type cannot be previewed": "這種類型的文件無法預覽",
   "Open with another app…": "使用其他應用程式開啟…", "Opening with another app is only available on desktop": "只有桌面版可以使用其他應用程式開啟", "Choose an application": "選擇應用程式",
   "Linux has no common “Open with” dialog, so the default app was used": "Linux 沒有通用的「開啟方式」對話框，已改用預設程式", "Could not open the system “Open with” dialog": "無法開啟系統的「開啟方式」對話框",
@@ -8430,7 +9822,7 @@ Object.assign(LANG_DATA['zh-TW'], {
   "All types": "全部類型", "Notes": "筆記", "Images": "圖片", "Videos": "影片", "Audio": "音頻", "Other": "其他",
   "Pick a folder to add…": "選擇要加入的文件夾…", "Find duplicate / similar files…": "查找重複／相似文件…", "Find duplicate / similar files": "查找重複／相似文件",
   "Scope": "範圍", "Whole vault": "整個倉庫", "Add a folder…": "加入文件夾…", "With two or more paths you can mark one as the original and treat the rest as duplicates": "有兩個以上路徑時，可以指定其中一個為原始路徑，其餘都視為重複",
-  "File types": "文件類型", "Only these extensions (optional)": "只比對這些副檔名（選填）", "How to compare": "比對方式",
+  "File types": "文件類型", "Only these extensions (optional)": "只比對這些擴展名（選填）", "How to compare": "比對方式",
   "Identical content": "內容完全相同", "Same size and same content hash (exact duplicates, any file type)": "大小與內容雜湊都相同（完全重複，任何文件類型）",
   "Same or similar name": "相同或相似的名稱", "Names that differ only by copy markers such as “(1)” or “copy”, in different folders or the same one": "名稱只差在「(1)」「copy」「副本」等複製標記，不論在不同或相同文件夾",
   "Also match names that are almost the same (typo-level)": "也比對幾乎相同的名稱（差幾個字）", "Name similarity (%)": "名稱相似度（%）",
@@ -8444,7 +9836,7 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Search file name or path…": "搜索文件名或路徑…", "All kinds": "全部種類", "Similar text": "相似文字", "Similar media": "相似媒體", "Similar names": "相似名稱", "Most space first": "佔空間最多優先", "Most files first": "文件最多優先",
   "Keep": "保留", "the oldest (modified)": "最舊（修改時間）", "the newest (modified)": "最新（修改時間）", "the shortest path": "路徑最短", "the shortest name": "名稱最短", "the largest": "最大", "the smallest": "最小",
   "Apply to all groups": "套用到所有組", "Original path": "原始路徑", "Keep this path, mark the rest as duplicates": "保留此路徑，其餘標記為重複", "Only groups that also exist outside the original": "只顯示原始路徑以外也有的組",
-  "No matching groups": "沒有符合的組", "Identical": "完全相同", "Similar image": "相似圖片", "Similar name": "相似名稱", "{0} files": "{0} 個文件", "Compare": "比較",
+  "No matching groups": "沒有符合的組", "Identical": "完全相同", "Similar image": "相似圖片", "Similar name": "相似名稱", "Compare": "比較",
   "Mark as duplicate": "標記為重複", "Keep this one, mark the others": "保留這個，其餘標記", "Unmark all": "取消全部標記", "Delete marked ({0})": "刪除標記的（{0}）", "Delete marked": "刪除標記的", "Move marked… ({0})": "移動標記的…（{0}）", "Move marked…": "移動標記的…",
   "{0} group(s) have every file marked. Keep at least one file in each group": "有 {0} 組的文件全被標記了，每一組至少要保留一個", "Preview and compare": "預覽與比較", "Moved {0} file(s)": "已移動 {0} 個文件",
 });
@@ -8502,37 +9894,37 @@ Object.assign(LANG_DATA['zh-TW'], {
   "Category text color": "分類文字顏色",
   "Jump to result number": "跳到第幾個結果",
   "Go": "確定",
-  "Drag files or folders from your system file explorer onto the file manager to add them to the vault. Off by default": "從系統檔案總管把文件或文件夾拖到文件管理，就能加入保險庫（預設關閉）",
+  "Drag files or folders from your system file explorer onto the file manager to add them to the vault. Off by default": "從系統文件資源管理器把文件或文件夾拖到文件管理，就能添加到庫中（預設關閉）",
 });
 Object.assign(LANG_DATA['zh-CN'], {
   "Highlight backgrounds & frames": "高亮背景与高亮框",
   "Highlight new items' background": "新增项目后背景高亮",
-  "After creating items (right-click menu, batch create, export to HTML / Markdown / EPUB), the new items' background is briefly highlighted (on by default)": "新增项目后（右鍵選单、批量创建、导出 HTML／Markdown／EPUB），新项目的背景会短暫高亮（默认开启）",
+  "After creating items (right-click menu, batch create, export to HTML / Markdown / EPUB), the new items' background is briefly highlighted (on by default)": "新增项目后（右键菜单、批量创建、导出 HTML／Markdown／EPUB），新项目的背景会短暂高亮（默认开启）",
   "New-item highlight color": "新增项目后背景高亮颜色",
-  "Leave empty to use the theme's accent color. Accepts color names, RGB or HEX": "留空则使用主題的强调色，可填颜色名稱、RGB 或 HEX",
+  "Leave empty to use the theme's accent color. Accepts color names, RGB or HEX": "留空则使用主题的强调色，可填颜色名称、RGB 或 HEX",
   "Frame around the active window": "选取窗口是否高亮框",
-  "Draws a frame around the block or window that has the keyboard focus: the file manager, right-click menus and dialogs (off by default)": "在目前选取的窗口（文件管理、右鍵選单、对话窗口）外画出高亮框（默认关闭）",
+  "Draws a frame around the block or window that has the keyboard focus: the file manager, right-click menus and dialogs (off by default)": "在目前选取的窗口（文件管理、右键菜单、对话窗口）外画出高亮框（默认关闭）",
   "Active window frame color": "选取窗口高亮框颜色",
-  "Leave empty to use the theme's accent color. Also colors the focus ring of inputs inside this plugin's dialogs": "留空则使用主題的强调色。本插件对话窗口裡输入框的焦点框也会使用这个颜色",
+  "Leave empty to use the theme's accent color. Also colors the focus ring of inputs inside this plugin's dialogs": "留空则使用主题的强调色。本插件对话窗口里输入框的焦点框也会使用这个颜色",
   "Frame around the selected item": "选取项目是否高亮框",
-  "Draws a frame around the selected files, folders and buttons (off by default)": "在选取的文件、文件夾与按鈕外画出高亮框（默认关闭）",
+  "Draws a frame around the selected files, folders and buttons (off by default)": "在选取的文件、文件夹与按钮外画出高亮框（默认关闭）",
   "Selected item frame color": "选取项目高亮框颜色",
-  "Leave empty to use the theme's accent color": "留空则使用主題的强调色",
+  "Leave empty to use the theme's accent color": "留空则使用主题的强调色",
   "Highlight the selected item's background": "选取项目是否高亮背景",
-  "Colors the background of the selected files, folders and buttons (on by default)": "为选取的文件、文件夾与按鈕加上背景色（默认开启）",
+  "Colors the background of the selected files, folders and buttons (on by default)": "为选取的文件、文件夹与按钮加上背景色（默认开启）",
   "Selected item background color": "选取项目高亮背景颜色",
-  "Leave empty to follow the theme": "留空则跟隨主題",
-  "New-item frame color (optional)": "新增项目高亮框颜色（選填）",
+  "Leave empty to follow the theme": "留空则跟随主题",
+  "New-item frame color (optional)": "新增项目高亮框颜色（选填）",
   "An extra frame around a newly created item. Empty = no frame": "新建项目外额外加的框线；留空 = 不加框",
-  "Next block": "切換到下一个区块",
+  "Next block": "切换到下一个区块",
   "Moves the keyboard focus to the next block (toolbar, search box, list…) while the focus is in the file manager. Tab by default; empty = off": "键盘焦点在文件管理时，移到下一个区块（功能栏、搜索框、列表…）。默认 Tab；留空 = 关闭",
-  "Previous block": "切換到上一个区块",
+  "Previous block": "切换到上一个区块",
   "Moves the keyboard focus to the previous block. Shift+Tab by default; empty = off": "把键盘焦点移到上一个区块。默认 Shift+Tab；留空 = 关闭",
-  "Category background color": "分類背景颜色",
-  "Category text color": "分類文字颜色",
-  "Jump to result number": "跳到第幾个结果",
+  "Category background color": "分类背景颜色",
+  "Category text color": "分类文字颜色",
+  "Jump to result number": "跳到第几个结果",
   "Go": "确定",
-  "Drag files or folders from your system file explorer onto the file manager to add them to the vault. Off by default": "从系統档案总管把文件或文件夹拖到文件管理，就能加入保险库（默认关闭）",
+  "Drag files or folders from your system file explorer onto the file manager to add them to the vault. Off by default": "从系统文件资源管理器把文件或文件夹拖到文件管理，就能加入库（默认关闭）",
 });
 Object.assign(LANG_DATA['ja'], {
   "Highlight backgrounds & frames": "背景ハイライトと枠",
@@ -8596,9 +9988,9 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Scroll left": "向左滚动",
   "Scroll right": "向右滚动",
   "Close other tabs": "关闭其他分页",
-  "Close tabs to the right": "关闭右側分页",
-  "Pin": "置頂",
-  "Unpin": "取消置頂",
+  "Close tabs to the right": "关闭右侧分页",
+  "Pin": "置顶",
+  "Unpin": "取消置顶",
   "Split right": "向右分割",
   "Split down": "向下分割",
   "Move to a new window": "移到新窗口",
@@ -8616,19 +10008,19 @@ Object.assign(LANG_DATA['zh-CN'], {
   "Bookmark": "收藏",
   "Close selected": "关闭所选",
   "Pane {0}": "窗格 {0}",
-  "Pinned": "已置頂",
+  "Pinned": "已置顶",
   "Not loaded": "未载入",
   "Running": "运行中",
   "Open": "打开",
   "{0} tabs · {1} running · {2} selected": "共 {0} 个分页，运行中 {1}，已选 {2}",
-  "The Bookmarks core plugin is not enabled": "沒有启用书签核心插件",
+  "The Bookmarks core plugin is not enabled": "没有启用书签核心插件",
   "Bookmarked {0} tab(s)": "已收藏 {0} 个分页",
   "Auto-hide the bar under the tab bar (show on hover)": "分页列下方的标题列：悬浮触发隐藏",
-  "The bar under the tab bar (back / forward buttons, title and path) hides itself and slides in when the pointer touches the top edge of the note": "分页列下方的标题列（前進／后退按鈕、标题与路径）会自动隐藏，鼠标移到笔记上緣時滑出",
+  "The bar under the tab bar (back / forward buttons, title and path) hides itself and slides in when the pointer touches the top edge of the note": "分页列下方的标题列（前进／后退按钮、标题与路径）会自动隐藏，鼠标移到笔记上缘时滑出",
   "Hide delay for the bar under the tab bar (ms)": "标题列：离开后自动隐藏的延迟（毫秒）",
   "How long after the pointer leaves before the bar hides again": "鼠标离开后，经过多久才自动隐藏",
   "Auto-hide the tab bar (show on hover)": "分页列：悬浮触发隐藏",
-  "The tab bar hides itself and slides in when the pointer touches its edge (top, bottom, left or right, following the position below)": "分页列会自动隐藏，鼠标移到边缘（依下方的位置：上、下、左、右）時滑出",
+  "The tab bar hides itself and slides in when the pointer touches its edge (top, bottom, left or right, following the position below)": "分页列会自动隐藏，鼠标移到边缘（依下方的位置：上、下、左、右）时滑出",
   "Hide delay for the tab bar (ms)": "分页列：离开后自动隐藏的延迟（毫秒）",
   "How long after the pointer leaves before the tab bar hides again": "鼠标离开后，经过多久才自动隐藏分页列",
   "None": "无",
@@ -8806,6 +10198,1080 @@ Object.assign(LANG_DATA['ja'], {
   "Notes": "ノート",
   "Other": "その他",
   "Delete the template \"{0}\"?": "テンプレート「{0}」を削除しますか？",
+});
+Object.assign(LANG_DATA['zh-TW'], {
+  "Every {0} {1}": "每 {0} {1}",
+  "Follows the global interval": "跟隨上方間隔",
+  "(Unnamed rule)": "（未命名規則）",
+  "Conditions": "條件",
+  "Schedule & mode": "執行方式",
+  "Edit rule": "編輯規則",
+  "All search paths": "所有搜索路徑",
+  "Move to {0}": "移動到 {0}",
+  "Copy to {0}": "複製到 {0}",
+  "(not set)": "（未設定）",
+  "No condition set": "未設定條件",
+  "Every modified file": "所有被修改的文件",
+  "All files": "所有文件",
+  "Files: {0}": "文件：{0}",
+  "Including subfolders": "含子文件夾",
+  "Including subfolders (keeping the structure)": "含子文件夾（保留結構）",
+  "Excluding {0} pattern(s)": "排除 {0} 項",
+  "Every day": "每天",
+  "No rules yet. Press \"Add rule\" to create one": "還沒有規則。按「添加規則」建立",
+  "Manual rules only run when you press Run in the list": "手動規則只會在你於列表按「執行」時運行",
+  "Interface": "介面",
+  "Reading": "閱讀",
+  "Sidebar": "側邊欄",
+});
+Object.assign(LANG_DATA['zh-CN'], {
+  "Every {0} {1}": "每 {0} {1}",
+  "Follows the global interval": "跟随上方间隔",
+  "(Unnamed rule)": "（未命名规则）",
+  "Conditions": "条件",
+  "Schedule & mode": "执行方式",
+  "Edit rule": "编辑规则",
+  "All search paths": "所有搜索路径",
+  "Move to {0}": "移动到 {0}",
+  "Copy to {0}": "复制到 {0}",
+  "(not set)": "（未设置）",
+  "No condition set": "未设置条件",
+  "Every modified file": "所有被修改的文件",
+  "All files": "所有文件",
+  "Files: {0}": "文件：{0}",
+  "Including subfolders": "含子文件夹",
+  "Including subfolders (keeping the structure)": "含子文件夹（保留结构）",
+  "Excluding {0} pattern(s)": "排除 {0} 项",
+  "Every day": "每天",
+  "No rules yet. Press \"Add rule\" to create one": "还没有规则。按“添加规则”创建",
+  "Manual rules only run when you press Run in the list": "手动规则只会在你于列表按“执行”时运行",
+  "Interface": "界面",
+  "Reading": "阅读",
+  "Sidebar": "侧边栏",
+});
+Object.assign(LANG_DATA['ja'], {
+  "Every {0} {1}": "{0} {1}ごと",
+  "Follows the global interval": "上の間隔に従う",
+  "(Unnamed rule)": "（名称未設定のルール）",
+  "Conditions": "条件",
+  "Schedule & mode": "実行方法",
+  "Edit rule": "ルールを編集",
+  "All search paths": "すべての検索パス",
+  "Move to {0}": "{0} に移動",
+  "Copy to {0}": "{0} にコピー",
+  "(not set)": "（未設定）",
+  "No condition set": "条件なし",
+  "Every modified file": "変更されたすべてのファイル",
+  "All files": "すべてのファイル",
+  "Files: {0}": "ファイル：{0}",
+  "Including subfolders": "サブフォルダーを含む",
+  "Including subfolders (keeping the structure)": "サブフォルダーを含む（構造を維持）",
+  "Excluding {0} pattern(s)": "{0} 件を除外",
+  "Every day": "毎日",
+  "No rules yet. Press \"Add rule\" to create one": "ルールがありません。「ルールを追加」で作成します",
+  "Manual rules only run when you press Run in the list": "手動ルールは一覧で「実行」を押したときだけ動きます",
+  "Interface": "インターフェース",
+  "Reading": "閲覧",
+  "Sidebar": "サイドバー",
+});
+Object.assign(LANG_DATA['zh-TW'], {
+  "Exporting HTML": "匯出 HTML",
+  "Exporting Markdown": "匯出 Markdown",
+  "Exporting EPUB": "匯出 EPUB",
+  "Saving images": "儲存圖片",
+  "Processing": "處理中",
+  "Paused": "已暫停",
+  "Cancelled": "已取消",
+  "Failed": "失敗",
+  "Pause": "暫停",
+  "Resume": "繼續",
+  "Current: {0}": "目前：{0}",
+  "Elapsed {0}": "已用時間 {0}",
+  "Remaining about {0}": "預計剩餘 {0}",
+  "Output files ({0})": "輸出文件（{0}）",
+  "Click a file to locate and highlight it": "點擊文件可跳轉並高亮",
+  "Show all in the file manager": "在文件管理中顯示全部",
+  "Close automatically when done": "完成後自動關閉窗口",
+  "Exported {0} files": "已匯出 {0} 個文件",
+  "Export was cancelled: {0} files done": "匯出已取消：已完成 {0} 個文件",
+  "Loading… {0} / {1}": "載入中… {0} / {1}",
+});
+Object.assign(LANG_DATA['zh-CN'], {
+  "Exporting HTML": "导出 HTML",
+  "Exporting Markdown": "导出 Markdown",
+  "Exporting EPUB": "导出 EPUB",
+  "Saving images": "保存图片",
+  "Processing": "处理中",
+  "Paused": "已暂停",
+  "Cancelled": "已取消",
+  "Failed": "失败",
+  "Pause": "暂停",
+  "Resume": "继续",
+  "Current: {0}": "当前：{0}",
+  "Elapsed {0}": "已用时间 {0}",
+  "Remaining about {0}": "预计剩余 {0}",
+  "Output files ({0})": "输出文件（{0}）",
+  "Click a file to locate and highlight it": "点击文件可跳转并高亮",
+  "Show all in the file manager": "在文件管理中显示全部",
+  "Close automatically when done": "完成后自动关闭窗口",
+  "Exported {0} files": "已导出 {0} 个文件",
+  "Export was cancelled: {0} files done": "导出已取消：已完成 {0} 个文件",
+  "Loading… {0} / {1}": "加载中… {0} / {1}",
+});
+Object.assign(LANG_DATA['ja'], {
+  "Exporting HTML": "HTML をエクスポート中",
+  "Exporting Markdown": "Markdown をエクスポート中",
+  "Exporting EPUB": "EPUB をエクスポート中",
+  "Saving images": "画像を保存中",
+  "Processing": "処理中",
+  "Paused": "一時停止中",
+  "Cancelled": "キャンセルしました",
+  "Failed": "失敗",
+  "Pause": "一時停止",
+  "Resume": "再開",
+  "Current: {0}": "現在：{0}",
+  "Elapsed {0}": "経過 {0}",
+  "Remaining about {0}": "残り約 {0}",
+  "Output files ({0})": "出力ファイル（{0}）",
+  "Click a file to locate and highlight it": "クリックすると場所を表示してハイライトします",
+  "Show all in the file manager": "ファイルマネージャーですべて表示",
+  "Close automatically when done": "完了したら自動で閉じる",
+  "Exported {0} files": "{0} 個のファイルをエクスポートしました",
+  "Export was cancelled: {0} files done": "エクスポートを中止しました：{0} 個完了",
+  "Loading… {0} / {1}": "読み込み中… {0} / {1}",
+});
+Object.assign(LANG_DATA['zh-TW'], {
+  "Source location": "來源地",
+  "Move / copy attachments with the note": "移動/複製筆記時一併移動附件",
+  "Update attachment paths when moving / copying": "移動/複製筆記時修改附件路徑",
+  "Keeps the attachment links in the note working at the new location. Only available when the attachments are not moved with the note": "讓筆記裡的附件連結在新位置仍然有效。只有在附件不隨筆記一起移動時才能使用",
+  "Moved / copied together with the note": "隨筆記一起移動/複製",
+  "Attachment links are left unchanged": "附件連結保持不變",
+  "Attachment links are updated": "會修改附件連結",
+  "Run history": "執行紀錄",
+  "Never run": "尚未執行",
+  "Last run: {0}": "上次執行：{0}",
+  "Runs: {0}": "執行次數：{0}",
+  "Files processed: {0}": "已處理 {0} 個文件",
+  "Only one destination can be Move; choosing Move on another one turns the others into Copy": "目的地只能有一個「移動」；把另一個設為移動時，其他的會自動改成複製",
+  "Change YAML values": "修改 YAML 值",
+  "+ Add YAML change": "+ 添加 YAML 修改",
+  "Run all rules once now": "立即全部執行一次",
+  "Run all once": "全部執行一次",
+  "Back up all once now": "立即全部備份一次",
+  "Back up all once": "全部備份一次",
+  "No external paths yet. Press \"Add external path\" to add one": "還沒有外部路徑。按「添加外部路徑」新增",
+  "Edit external path": "編輯外部路徑",
+  "Log: copied": "複製",
+  "Log: exported": "匯出",
+  "Log: error": "錯誤",
+  "A file was copied by an automation rule": "自動化規則複製了文件",
+  "Files were exported (HTML / Markdown / EPUB / images)": "匯出了文件（HTML / Markdown / EPUB / 圖片）",
+  "An automation or backup action failed": "自動化或備份動作失敗",
+});
+Object.assign(LANG_DATA['zh-CN'], {
+  "Source location": "来源地",
+  "Move / copy attachments with the note": "移动/复制笔记时一并移动附件",
+  "Update attachment paths when moving / copying": "移动/复制笔记时修改附件路径",
+  "Keeps the attachment links in the note working at the new location. Only available when the attachments are not moved with the note": "让笔记里的附件链接在新位置仍然有效。只有在附件不随笔记一起移动时才能使用",
+  "Moved / copied together with the note": "随笔记一起移动/复制",
+  "Attachment links are left unchanged": "附件链接保持不变",
+  "Attachment links are updated": "会修改附件链接",
+  "Run history": "执行记录",
+  "Never run": "尚未执行",
+  "Last run: {0}": "上次执行：{0}",
+  "Runs: {0}": "执行次数：{0}",
+  "Files processed: {0}": "已处理 {0} 个文件",
+  "Only one destination can be Move; choosing Move on another one turns the others into Copy": "目的地只能有一个“移动”；把另一个设为移动时，其他的会自动改成复制",
+  "Change YAML values": "修改 YAML 值",
+  "+ Add YAML change": "+ 添加 YAML 修改",
+  "Run all rules once now": "立即全部执行一次",
+  "Run all once": "全部执行一次",
+  "Back up all once now": "立即全部备份一次",
+  "Back up all once": "全部备份一次",
+  "No external paths yet. Press \"Add external path\" to add one": "还没有外部路径。按“添加外部路径”新增",
+  "Edit external path": "编辑外部路径",
+  "Log: copied": "复制",
+  "Log: exported": "导出",
+  "Log: error": "错误",
+  "A file was copied by an automation rule": "自动化规则复制了文件",
+  "Files were exported (HTML / Markdown / EPUB / images)": "导出了文件（HTML / Markdown / EPUB / 图片）",
+  "An automation or backup action failed": "自动化或备份动作失败",
+});
+Object.assign(LANG_DATA['ja'], {
+  "Source location": "元の場所",
+  "Move / copy attachments with the note": "ノートの移動/コピー時に添付ファイルも一緒に移動",
+  "Update attachment paths when moving / copying": "ノートの移動/コピー時に添付ファイルのパスを更新",
+  "Keeps the attachment links in the note working at the new location. Only available when the attachments are not moved with the note": "新しい場所でも添付リンクが有効になるようにします。添付ファイルを一緒に移動しない場合のみ使えます",
+  "Moved / copied together with the note": "ノートと一緒に移動/コピー",
+  "Attachment links are left unchanged": "添付リンクは変更しない",
+  "Attachment links are updated": "添付リンクを更新する",
+  "Run history": "実行履歴",
+  "Never run": "未実行",
+  "Last run: {0}": "前回の実行：{0}",
+  "Runs: {0}": "実行回数：{0}",
+  "Files processed: {0}": "処理したファイル：{0}",
+  "Only one destination can be Move; choosing Move on another one turns the others into Copy": "移動にできる目的地は 1 つだけです。別の目的地を移動にすると、他はコピーになります",
+  "Change YAML values": "YAML の値を変更",
+  "+ Add YAML change": "+ YAML 変更を追加",
+  "Run all rules once now": "すべてのルールを今すぐ 1 回実行",
+  "Run all once": "すべて 1 回実行",
+  "Back up all once now": "今すぐすべてをバックアップ（1 回）",
+  "Back up all once": "すべて 1 回バックアップ",
+  "No external paths yet. Press \"Add external path\" to add one": "外部パスがありません。「外部パスを追加」で追加します",
+  "Edit external path": "外部パスを編集",
+  "Log: copied": "コピー",
+  "Log: exported": "エクスポート",
+  "Log: error": "エラー",
+  "A file was copied by an automation rule": "自動化ルールがファイルをコピーしました",
+  "Files were exported (HTML / Markdown / EPUB / images)": "ファイルをエクスポートしました（HTML / Markdown / EPUB / 画像）",
+  "An automation or backup action failed": "自動化またはバックアップの動作が失敗しました",
+});
+Object.assign(LANG_DATA['zh-TW'], {
+  "Set up an AI model or API first": "請先設定 AI 模型或 API",
+  "AI model": "AI 模型",
+  "The API response has no image at \"{0}\"": "API 回應在「{0}」找不到圖片",
+  "AI settings": "AI 設定",
+  "AI runs only when you press its button. Nothing is sent anywhere unless you set an API address yourself": "AI 只會在你按下按鈕時執行。除非你自己設定 API 位址，否則不會傳送任何資料",
+  "Not set up": "未設定",
+  "HTTP API (your own server or service)": "HTTP API（你自己的伺服器或服務）",
+  "Local ONNX model": "本機 ONNX 模型",
+  "API address": "API 位址",
+  "The plugin sends a multipart/form-data POST request": "插件會用 multipart/form-data 送出 POST 請求",
+  "Image field name": "圖片欄位名稱",
+  "Mask field name": "遮罩欄位名稱",
+  "White pixels in the mask are the areas to remove": "遮罩中的白色像素就是要去除的區域",
+  "Extra form fields (JSON)": "額外表單欄位（JSON）",
+  "e.g. {\"model\": \"u2net\"}. For super resolution the field \"scale\" is added automatically": "例如 {\"model\": \"u2net\"}。超解析度會自動加上 \"scale\" 欄位",
+  "Auth header name": "驗證標頭名稱",
+  "Auth value prefix": "驗證值前綴",
+  "API key": "API 金鑰",
+  "Saved in this plugin's data file in plain text": "以明文存放在此插件的資料文件",
+  "Response": "回應格式",
+  "Image bytes, or JSON that holds a base64 string / URL": "圖片文件，或內含 base64 字串／網址的 JSON",
+  "Image file": "圖片文件",
+  "JSON": "JSON",
+  "JSON path": "JSON 路徑",
+  "e.g. image or data.result": "例如 image 或 data.result",
+  "Returned image is": "回傳的圖片是",
+  "A cut-out (transparent background)": "已去背的圖（透明背景）",
+  "A black & white mask": "黑白遮罩",
+  "Test the address": "測試位址",
+  "The server answered (HTTP {0})": "伺服器有回應（HTTP {0}）",
+  "Cannot reach the server: ": "無法連到伺服器：",
+  "Model file": "模型文件",
+  "A .onnx file: URL, local path, or a path inside the vault. It is cached after the first download": "一個 .onnx 文件：網址、本機路徑或庫內路徑。第一次下載後會快取",
+  "ONNX Runtime location": "ONNX Runtime 位置",
+  "Folder URL that holds ort.min.js and the .wasm files (cached after the first use). Default: the jsDelivr copy of onnxruntime-web 1.14": "存放 ort.min.js 和 .wasm 文件的文件夾網址（第一次使用後快取）。預設為 jsDelivr 上的 onnxruntime-web 1.14",
+  "Input size (px)": "輸入尺寸（px）",
+  "Mean (R,G,B)": "平均值（R,G,B）",
+  "Std (R,G,B)": "標準差（R,G,B）",
+  "Tile size (px)": "分塊大小（px）",
+  "The image is processed in tiles. Use the input size your model expects": "圖片會分塊處理。請填模型需要的輸入尺寸",
+  "Tile overlap (px)": "分塊重疊（px）",
+  "Open-source projects (MIT license)": "開源專案（MIT 授權）",
+  "Only projects whose LICENSE file is MIT are listed. The buttons open the project page, where you choose and download a model or run the server yourself. Check each model's own license before use": "只列出 LICENSE 文件為 MIT 的專案。按鈕會開啟專案頁面，由你自己選擇並下載模型或架設伺服器。使用前請再確認各模型自己的授權",
+  "Runtime used by the local ONNX method": "本機 ONNX 方式使用的執行環境",
+  "Open page / download": "開啟頁面／下載",
+  "Copy the link": "複製連結",
+  "Camera maker": "相機品牌",
+  "Camera model": "相機型號",
+  "Lens": "鏡頭",
+  "Software": "軟體",
+  "Artist": "作者",
+  "Copyright": "版權",
+  "Date taken": "拍攝日期",
+  "Orientation": "方向",
+  "Exposure time": "曝光時間",
+  "Aperture": "光圈",
+  "Focal length": "焦距",
+  "35mm equivalent": "35mm 等效焦距",
+  "Flash": "閃光燈",
+  "Fired": "已閃光",
+  "Did not fire": "未閃光",
+  "White balance": "白平衡",
+  "Pixel size (EXIF)": "像素尺寸（EXIF）",
+  "GPS position": "GPS 位置",
+  "Map link": "地圖連結",
+  "Altitude": "海拔",
+  "AI method: {0}": "AI 方式：{0}",
+  "AI is not set up yet": "尚未設定 AI",
+  "Drag the four corners onto the corners of the area you want to straighten (1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left)": "把四個角點拖到想要校正的區域四角（1 左上、2 右上、3 右下、4 左下）",
+  "Set the output size myself": "自行設定輸出尺寸",
+  "Reset corners": "重設角點",
+  "High-quality upscale": "高品質放大",
+  "AI super resolution": "AI 超解析度",
+  "Result: {0} × {1}": "結果：{0} × {1}",
+  "Smooth step-by-step enlargement plus sharpening. It does not invent new detail; use the AI method for that": "分步平滑放大再加銳化，不會憑空生出新細節；需要的話請用 AI 方式",
+  "The image is sent to the AI method you set up. Large images can take a long time": "圖片會送到你設定的 AI 方式處理。大圖可能要很久",
+  "Failed: {0}": "失敗：{0}",
+  "Built-in fill": "內建填補",
+  "AI (your API)": "AI（你的 API）",
+  "Select with": "選取方式",
+  "Grow the selection": "擴大選取範圍",
+  "The image and the mask are sent to your API. White mask pixels = the area to remove": "圖片和遮罩會送到你的 API。遮罩白色處 = 要去除的區域",
+  "Fills the painted area from the pixels around it. Works best on small marks over simple backgrounds; use the AI method for busy backgrounds": "用周圍的像素填補塗抹處。適合單純背景上的小標記；背景複雜時請用 AI 方式",
+  "Black & white": "黑白效果",
+  "Pixel art": "像素化",
+  "Grain": "顆粒",
+  "Grayscale": "灰階",
+  "Pure black & white": "純黑白",
+  "Two-color tone": "雙色調",
+  "Invert colors": "反相",
+  "Channel mix": "通道混合",
+  "Natural": "自然",
+  "Red filter (dark skies)": "紅色濾鏡（天空變暗）",
+  "Green filter (bright foliage)": "綠色濾鏡（綠葉變亮）",
+  "Blue filter": "藍色濾鏡",
+  "Threshold": "閾值",
+  "Dither (keeps the grays as dots)": "抖動（用點陣保留灰階）",
+  "Shadows": "陰影",
+  "Highlights": "亮部",
+  "Gaussian": "高斯",
+  "Motion": "動態",
+  "Zoom (radial)": "變焦（放射）",
+  "Amount (% of width)": "強度（佔寬度 %）",
+  "Keep sharp": "保持清晰",
+  "Nothing (blur everything)": "無（全部模糊）",
+  "Center (vignette blur)": "中央（暈影模糊）",
+  "Horizontal band (tilt-shift)": "水平帶狀（移軸）",
+  "Sharp area size": "清晰區域大小",
+  "Band position": "帶狀位置",
+  "Pixel size (% of width)": "像素大小（佔寬度 %）",
+  "Palette": "調色盤",
+  "Original colors": "原本的顏色",
+  "4 grays": "4 階灰",
+  "Colors per channel (0 = off)": "每色階數（0 = 關閉）",
+  "Dither": "抖動",
+  "Round corners": "圓角",
+  "Transparency": "透明度",
+  "Double line": "雙線",
+  "Drop shadow": "陰影",
+  "Width (% of the short side)": "寬度（佔短邊 %）",
+  "Line color": "線條顏色",
+  "Outer corner radius": "外框圓角",
+  "Draw inside the image (keep the size)": "畫在圖片內側（保持尺寸）",
+  "Radius (% of the short side)": "半徑（佔短邊 %）",
+  "50% on a square image makes a circle": "正方形圖片設 50% 就會變成圓形",
+  "Corner color": "圓角外的顏色",
+  "Empty = transparent corners (save as PNG / WebP)": "留空 = 透明角落（請存成 PNG / WebP）",
+  "Make a color transparent": "讓某個顏色變透明",
+  "Transparent where dark (luminance → alpha)": "暗處透明（亮度 → 透明度）",
+  "Transparent where bright": "亮處透明",
+  "Change overall opacity": "調整整體不透明度",
+  "Fill transparent areas with a color": "用顏色填滿透明處",
+  "Click the image to pick the color": "點擊圖片取色",
+  "Fill color": "填色",
+  "For AI background removal use the \"Remove background\" tool": "要用 AI 去背請使用「去背」工具",
+  "Your own text / emoji": "自訂文字／表情符號",
+  "Image sticker": "圖片貼圖",
+  "Cannot read the image": "無法讀取圖片",
+  "Selected sticker": "選取的貼圖",
+  "Flip": "翻轉",
+  "Duplicate": "複製",
+  "Drag a sticker on the image to move it": "在圖片上拖動貼圖即可移動",
+  "Click an emoji to add it, then drag it on the image": "點一下表情符號加入，再在圖片上拖動位置",
+  "Clear all": "全部清除",
+  "Add a sticker first": "請先加入貼圖",
+  "Original size": "原始尺寸",
+  "Current size": "目前尺寸",
+  "Megapixels": "百萬像素",
+  "File size": "文件大小",
+  "Has transparent pixels": "含透明像素",
+  "Opaque": "不透明",
+  "Average color": "平均顏色",
+  "Reading EXIF…": "讀取 EXIF 中…",
+  "EXIF information": "EXIF 資訊",
+  "This image has no EXIF data (screenshots, edited and web images usually have none)": "這張圖片沒有 EXIF 資料（截圖、編輯過或網頁圖片通常沒有）",
+  "Saving from this editor re-encodes the image, so EXIF data (including GPS) is not kept in the saved file": "從這個編輯器儲存會重新編碼圖片，所以 EXIF（包括 GPS）不會保留在儲存的文件裡",
+  "Copy all": "全部複製",
+  "Vintage": "復古",
+  "Faded": "褪色",
+  "Matte": "霧面",
+  "Dramatic": "戲劇",
+  "Pop": "鮮豔",
+  "Noir": "黑色電影",
+  "Cinema": "電影感",
+  "Sunset": "夕陽",
+  "Cyanotype": "藍曬",
+  "Polaroid": "拍立得",
+  "Game Boy": "Game Boy",
+  "CGA": "CGA",
+  "PICO-8": "PICO-8",
+  "Perspective": "透視校正",
+  "Upscale": "放大／超解析度",
+  "Remove watermark": "去除浮水印",
+  "Frame & corners": "邊框與圓角",
+  "Stickers": "貼圖",
+  "Info & EXIF": "資訊與 EXIF",
+  "Remove watermark / objects (AI)": "去除浮水印／物件（AI）",
+  "Remove background (AI)": "去背（AI）",
+  "Super resolution": "超解析度",
+});
+Object.assign(LANG_DATA['zh-CN'], {
+  "Set up an AI model or API first": "请先设置 AI 模型或 API",
+  "AI model": "AI 模型",
+  "The API response has no image at \"{0}\"": "API 回应在「{0}」找不到图片",
+  "AI settings": "AI 设置",
+  "AI runs only when you press its button. Nothing is sent anywhere unless you set an API address yourself": "AI 只会在你按下按钮时运行。除非你自己设置 API 地址，否则不会发送任何数据",
+  "Not set up": "未设置",
+  "HTTP API (your own server or service)": "HTTP API（你自己的服务器或服务）",
+  "Local ONNX model": "本机 ONNX 模型",
+  "API address": "API 地址",
+  "The plugin sends a multipart/form-data POST request": "插件会用 multipart/form-data 送出 POST 请求",
+  "Image field name": "图片字段名称",
+  "Mask field name": "遮罩字段名称",
+  "White pixels in the mask are the areas to remove": "遮罩中的白色像素就是要去除的区域",
+  "Extra form fields (JSON)": "额外表单字段（JSON）",
+  "e.g. {\"model\": \"u2net\"}. For super resolution the field \"scale\" is added automatically": "例如 {\"model\": \"u2net\"}。超分辨率会自动加上 \"scale\" 字段",
+  "Auth header name": "验证标头名称",
+  "Auth value prefix": "验证值前缀",
+  "API key": "API 密钥",
+  "Saved in this plugin's data file in plain text": "以明文存放在此插件的数据文件",
+  "Response": "回应格式",
+  "Image bytes, or JSON that holds a base64 string / URL": "图片文件，或内含 base64 字符串／网址的 JSON",
+  "Image file": "图片文件",
+  "JSON": "JSON",
+  "JSON path": "JSON 路径",
+  "e.g. image or data.result": "例如 image 或 data.result",
+  "Returned image is": "返回的图片是",
+  "A cut-out (transparent background)": "已去背的图（透明背景）",
+  "A black & white mask": "黑白遮罩",
+  "Test the address": "测试地址",
+  "The server answered (HTTP {0})": "服务器有回应（HTTP {0}）",
+  "Cannot reach the server: ": "无法连到服务器：",
+  "Model file": "模型文件",
+  "A .onnx file: URL, local path, or a path inside the vault. It is cached after the first download": "一个 .onnx 文件：网址、本机路径或库内路径。第一次下载后会缓存",
+  "ONNX Runtime location": "ONNX Runtime 位置",
+  "Folder URL that holds ort.min.js and the .wasm files (cached after the first use). Default: the jsDelivr copy of onnxruntime-web 1.14": "存放 ort.min.js 和 .wasm 文件的文件夹网址（第一次使用后缓存）。缺省为 jsDelivr 上的 onnxruntime-web 1.14",
+  "Input size (px)": "输入尺寸（px）",
+  "Mean (R,G,B)": "平均值（R,G,B）",
+  "Std (R,G,B)": "标准差（R,G,B）",
+  "Tile size (px)": "分块大小（px）",
+  "The image is processed in tiles. Use the input size your model expects": "图片会分块处理。请填模型需要的输入尺寸",
+  "Tile overlap (px)": "分块重叠（px）",
+  "Open-source projects (MIT license)": "开源项目（MIT 授权）",
+  "Only projects whose LICENSE file is MIT are listed. The buttons open the project page, where you choose and download a model or run the server yourself. Check each model's own license before use": "只列出 LICENSE 文件为 MIT 的项目。按钮会打开项目页面，由你自己选择并下载模型或架设服务器。使用前请再确认各模型自己的授权",
+  "Runtime used by the local ONNX method": "本机 ONNX 方式使用的运行环境",
+  "Open page / download": "打开页面／下载",
+  "Copy the link": "拷贝链接",
+  "Camera maker": "相机品牌",
+  "Camera model": "相机型号",
+  "Lens": "镜头",
+  "Software": "软件",
+  "Artist": "作者",
+  "Copyright": "版权",
+  "Date taken": "拍摄日期",
+  "Orientation": "方向",
+  "Exposure time": "曝光时间",
+  "Aperture": "光圈",
+  "Focal length": "焦距",
+  "35mm equivalent": "35mm 等效焦距",
+  "Flash": "闪光灯",
+  "Fired": "已闪光",
+  "Did not fire": "未闪光",
+  "White balance": "白平衡",
+  "Pixel size (EXIF)": "像素尺寸（EXIF）",
+  "GPS position": "GPS 位置",
+  "Map link": "地图链接",
+  "Altitude": "海拔",
+  "AI method: {0}": "AI 方式：{0}",
+  "AI is not set up yet": "尚未设置 AI",
+  "Drag the four corners onto the corners of the area you want to straighten (1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left)": "把四个角点拖到想要校正的区域四角（1 左上、2 右上、3 右下、4 左下）",
+  "Set the output size myself": "自行设置输出尺寸",
+  "Reset corners": "重置角点",
+  "High-quality upscale": "高质量放大",
+  "AI super resolution": "AI 超分辨率",
+  "Result: {0} × {1}": "结果：{0} × {1}",
+  "Smooth step-by-step enlargement plus sharpening. It does not invent new detail; use the AI method for that": "分步平滑放大再加锐化，不会凭空生出新细节；需要的话请用 AI 方式",
+  "The image is sent to the AI method you set up. Large images can take a long time": "图片会送到你设置的 AI 方式处理。大图可能要很久",
+  "Failed: {0}": "失败：{0}",
+  "Built-in fill": "内置填补",
+  "AI (your API)": "AI（你的 API）",
+  "Select with": "选取方式",
+  "Grow the selection": "扩大选取范围",
+  "The image and the mask are sent to your API. White mask pixels = the area to remove": "图片和遮罩会送到你的 API。遮罩白色处 = 要去除的区域",
+  "Fills the painted area from the pixels around it. Works best on small marks over simple backgrounds; use the AI method for busy backgrounds": "用周围的像素填补涂抹处。适合单纯背景上的小标记；背景复杂时请用 AI 方式",
+  "Black & white": "黑白效果",
+  "Pixel art": "像素化",
+  "Grain": "颗粒",
+  "Grayscale": "灰阶",
+  "Pure black & white": "纯黑白",
+  "Two-color tone": "双色调",
+  "Invert colors": "反相",
+  "Channel mix": "信道混合",
+  "Natural": "自然",
+  "Red filter (dark skies)": "红色滤镜（天空变暗）",
+  "Green filter (bright foliage)": "绿色滤镜（绿叶变亮）",
+  "Blue filter": "蓝色滤镜",
+  "Threshold": "阈值",
+  "Dither (keeps the grays as dots)": "抖动（用点阵保留灰阶）",
+  "Shadows": "阴影",
+  "Highlights": "亮部",
+  "Gaussian": "高斯",
+  "Motion": "动态",
+  "Zoom (radial)": "变焦（放射）",
+  "Amount (% of width)": "强度（占宽度 %）",
+  "Keep sharp": "保持清晰",
+  "Nothing (blur everything)": "无（全部模糊）",
+  "Center (vignette blur)": "中央（晕影模糊）",
+  "Horizontal band (tilt-shift)": "水平带状（移轴）",
+  "Sharp area size": "清晰区域大小",
+  "Band position": "带状位置",
+  "Pixel size (% of width)": "像素大小（占宽度 %）",
+  "Palette": "调色板",
+  "Original colors": "原本的颜色",
+  "4 grays": "4 阶灰",
+  "Colors per channel (0 = off)": "每色阶数（0 = 关闭）",
+  "Dither": "抖动",
+  "Round corners": "圆角",
+  "Transparency": "透明度",
+  "Double line": "双线",
+  "Drop shadow": "阴影",
+  "Width (% of the short side)": "宽度（占短边 %）",
+  "Line color": "线条颜色",
+  "Outer corner radius": "外框圆角",
+  "Draw inside the image (keep the size)": "画在图片内侧（保持尺寸）",
+  "Radius (% of the short side)": "半径（占短边 %）",
+  "50% on a square image makes a circle": "正方形图片设 50% 就会变成圆形",
+  "Corner color": "圆角外的颜色",
+  "Empty = transparent corners (save as PNG / WebP)": "留空 = 透明角落（请存成 PNG / WebP）",
+  "Make a color transparent": "让某个颜色变透明",
+  "Transparent where dark (luminance → alpha)": "暗处透明（亮度 → 透明度）",
+  "Transparent where bright": "亮处透明",
+  "Change overall opacity": "调整整体不透明度",
+  "Fill transparent areas with a color": "用颜色填满透明处",
+  "Click the image to pick the color": "点击图片取色",
+  "Fill color": "填色",
+  "For AI background removal use the \"Remove background\" tool": "要用 AI 去背请使用「去背」工具",
+  "Your own text / emoji": "自定义文本／表情符号",
+  "Image sticker": "图片贴图",
+  "Cannot read the image": "无法读取图片",
+  "Selected sticker": "选取的贴图",
+  "Flip": "翻转",
+  "Duplicate": "拷贝",
+  "Drag a sticker on the image to move it": "在图片上拖动贴图即可移动",
+  "Click an emoji to add it, then drag it on the image": "点一下表情符号加入，再在图片上拖动位置",
+  "Clear all": "全部清除",
+  "Add a sticker first": "请先加入贴图",
+  "Original size": "原始尺寸",
+  "Current size": "目前尺寸",
+  "Megapixels": "百万像素",
+  "File size": "文件大小",
+  "Has transparent pixels": "含透明像素",
+  "Opaque": "不透明",
+  "Average color": "平均颜色",
+  "Reading EXIF…": "读取 EXIF 中…",
+  "EXIF information": "EXIF 信息",
+  "This image has no EXIF data (screenshots, edited and web images usually have none)": "这张图片没有 EXIF 数据（截屏、编辑过或网页图片通常没有）",
+  "Saving from this editor re-encodes the image, so EXIF data (including GPS) is not kept in the saved file": "从这个编辑器保存会重新编码图片，所以 EXIF（包括 GPS）不会保留在保存的文件里",
+  "Copy all": "全部拷贝",
+  "Vintage": "复古",
+  "Faded": "褪色",
+  "Matte": "雾面",
+  "Dramatic": "戏剧",
+  "Pop": "鲜艳",
+  "Noir": "黑色电影",
+  "Cinema": "电影感",
+  "Sunset": "夕阳",
+  "Cyanotype": "蓝晒",
+  "Polaroid": "拍立得",
+  "Game Boy": "Game Boy",
+  "CGA": "CGA",
+  "PICO-8": "PICO-8",
+  "Perspective": "透视校正",
+  "Upscale": "放大／超分辨率",
+  "Remove watermark": "去除水印",
+  "Frame & corners": "边框与圆角",
+  "Stickers": "贴图",
+  "Info & EXIF": "信息与 EXIF",
+  "Remove watermark / objects (AI)": "去除水印／对象（AI）",
+  "Remove background (AI)": "去背（AI）",
+  "Super resolution": "超分辨率",
+});
+Object.assign(LANG_DATA['zh-TW'], {
+  "Move / copy to an external path…": "移動／複製到外部路徑…",
+  "Move to an external path…": "移動到外部路徑…",
+  "Copy to an external path…": "複製到外部路徑…",
+  "Activity log colors": "紀錄動作顏色",
+  "Colors of the log actions": "紀錄的動作顏色",
+  "Change the color of each action in the activity log (filter buttons and the list). Use the reset button to go back to the default": "自訂活動紀錄裡每種動作的顏色（篩選按鈕和列表）。按還原按鈕可回到預設",
+  "The target already exists: {0}": "目標已存在：{0}",
+  "Moving": "移動中",
+  "Copying": "複製中",
+  "New file": "新增文件",
+  "Delete \"{0}\" permanently from the external path? This cannot be undone": "要從外部路徑永久刪除「{0}」嗎？無法復原",
+  "Deleted": "已刪除",
+  "Move to…": "移動到…",
+  "Copy to…": "複製到…",
+  "Choose a location": "選擇位置",
+  "writing not allowed": "不允許寫入",
+  "(no sub-folders)": "（沒有子文件夾）",
+  "Select this folder": "選擇這個文件夾",
+  "Saved": "已儲存",
+  "Uses the AI method you set up (HTTP API or a local ONNX model). Nothing is downloaded or sent until you set one up and press the button": "使用你設定的 AI 方式（HTTP API 或本機 ONNX 模型）。在你設定並按下按鈕之前，不會下載或傳送任何東西",
+  "The small picture above shows the result. Convert applies it as a step you can still cancel": "上方小圖會顯示結果。按「轉換」會把它當成一個還能取消的步驟套用",
+  "Exit preview": "結束預覽",
+  "Adjust & filters": "調整與濾鏡",
+  "Draw & stickers": "繪製與貼圖",
+});
+Object.assign(LANG_DATA['zh-CN'], {
+  "Move / copy to an external path…": "移动／拷贝到外部路径…",
+  "Move to an external path…": "移动到外部路径…",
+  "Copy to an external path…": "拷贝到外部路径…",
+  "Activity log colors": "记录动作颜色",
+  "Colors of the log actions": "记录的动作颜色",
+  "Change the color of each action in the activity log (filter buttons and the list). Use the reset button to go back to the default": "自定义活动记录里每种动作的颜色（筛选按钮和列表）。按还原按钮可回到缺省",
+  "The target already exists: {0}": "目标已存在：{0}",
+  "Moving": "移动中",
+  "Copying": "拷贝中",
+  "New file": "添加文件",
+  "Delete \"{0}\" permanently from the external path? This cannot be undone": "要从外部路径永久删除「{0}」吗？无法复原",
+  "Deleted": "已删除",
+  "Move to…": "移动到…",
+  "Copy to…": "拷贝到…",
+  "Choose a location": "选择位置",
+  "writing not allowed": "不允许写入",
+  "(no sub-folders)": "（没有子文件夹）",
+  "Select this folder": "选择这个文件夹",
+  "Saved": "已保存",
+  "Uses the AI method you set up (HTTP API or a local ONNX model). Nothing is downloaded or sent until you set one up and press the button": "使用你设置的 AI 方式（HTTP API 或本机 ONNX 模型）。在你设置并按下按钮之前，不会下载或发送任何东西",
+  "The small picture above shows the result. Convert applies it as a step you can still cancel": "上方小图会显示结果。按「转换」会把它当成一个还能取消的步骤应用",
+  "Exit preview": "结束预览",
+  "Adjust & filters": "调整与滤镜",
+  "Draw & stickers": "绘制与贴图",
+});
+Object.assign(LANG_DATA['zh-TW'], {
+  "Deleting": "刪除中",
+  "Updating properties": "更新屬性中",
+  "Renaming": "重新命名中",
+  "Creating files": "建立文件中",
+});
+Object.assign(LANG_DATA['zh-CN'], {
+  "Deleting": "删除中",
+  "Updating properties": "更新属性中",
+  "Renaming": "重命名中",
+  "Creating files": "创建文档中",
+});
+Object.assign(LANG_DATA['ja'], {
+  "Renaming": "名前を変更中",
+  "Creating files": "ファイルを作成中",
+  "Updating properties": "プロパティを更新中",
+  "Deleting": "削除中",
+  "Move / copy to an external path…": "外部パスへ移動／コピー…",
+  "Move to an external path…": "外部パスへ移動…",
+  "Copy to an external path…": "外部パスへコピー…",
+  "Moving": "移動中",
+  "Activity log colors": "アクティビティログの色",
+  "Colors of the log actions": "ログの操作の色",
+  "Change the color of each action in the activity log (filter buttons and the list). Use the reset button to go back to the default": "アクティビティログの各操作の色（フィルターボタンと一覧）を変更します。リセットボタンで既定に戻せます",
+  "The target already exists: {0}": "移動先がすでに存在します：{0}",
+  "Copying": "コピー中",
+  "New file": "新しいファイル",
+  "Failed: {0}": "失敗：{0}",
+  "Delete \"{0}\" permanently from the external path? This cannot be undone": "外部パスから「{0}」を完全に削除しますか？元に戻せません",
+  "Deleted": "削除しました",
+  "Move to…": "移動先を選ぶ…",
+  "Copy to…": "コピー先を選ぶ…",
+  "Choose a location": "場所を選択",
+  "writing not allowed": "書き込み不可",
+  "(no sub-folders)": "（サブフォルダーなし）",
+  "Select this folder": "このフォルダーを選択",
+  "Saved": "保存しました",
+  "Set up an AI model or API first": "先に AI モデルまたは API を設定してください",
+  "AI model": "AI モデル",
+  "The API response has no image at \"{0}\"": "API の応答の「{0}」に画像がありません",
+  "AI settings": "AI 設定",
+  "AI runs only when you press its button. Nothing is sent anywhere unless you set an API address yourself": "AI はボタンを押したときだけ実行されます。API アドレスを自分で設定しない限り、何も送信されません",
+  "Not set up": "未設定",
+  "HTTP API (your own server or service)": "HTTP API（自分のサーバーまたはサービス）",
+  "Local ONNX model": "ローカル ONNX モデル",
+  "API address": "API アドレス",
+  "The plugin sends a multipart/form-data POST request": "プラグインは multipart/form-data の POST リクエストを送信します",
+  "Image field name": "画像フィールド名",
+  "Mask field name": "マスクフィールド名",
+  "White pixels in the mask are the areas to remove": "マスクの白い部分が除去する領域です",
+  "Extra form fields (JSON)": "追加フォームフィールド（JSON）",
+  "e.g. {\"model\": \"u2net\"}. For super resolution the field \"scale\" is added automatically": "例：{\"model\": \"u2net\"}。超解像では \"scale\" フィールドが自動で追加されます",
+  "Auth header name": "認証ヘッダー名",
+  "Auth value prefix": "認証値の接頭辞",
+  "API key": "API キー",
+  "Saved in this plugin's data file in plain text": "このプラグインのデータファイルに平文で保存されます",
+  "Response": "応答形式",
+  "Image bytes, or JSON that holds a base64 string / URL": "画像データ、または base64 文字列／URL を含む JSON",
+  "Image file": "画像ファイル",
+  "JSON": "JSON",
+  "JSON path": "JSON パス",
+  "e.g. image or data.result": "例：image または data.result",
+  "Returned image is": "返される画像",
+  "A cut-out (transparent background)": "切り抜き済み（背景透過）",
+  "A black & white mask": "白黒のマスク",
+  "Test the address": "アドレスをテスト",
+  "The server answered (HTTP {0})": "サーバーが応答しました（HTTP {0}）",
+  "Cannot reach the server: ": "サーバーに接続できません：",
+  "Model file": "モデルファイル",
+  "A .onnx file: URL, local path, or a path inside the vault. It is cached after the first download": ".onnx ファイルの URL、ローカルパス、または保管庫内のパス。最初のダウンロード後にキャッシュされます",
+  "ONNX Runtime location": "ONNX Runtime の場所",
+  "Folder URL that holds ort.min.js and the .wasm files (cached after the first use). Default: the jsDelivr copy of onnxruntime-web 1.14": "ort.min.js と .wasm ファイルがあるフォルダーの URL（初回使用後にキャッシュ）。既定は jsDelivr 上の onnxruntime-web 1.14",
+  "Input size (px)": "入力サイズ（px）",
+  "Mean (R,G,B)": "平均値（R,G,B）",
+  "Std (R,G,B)": "標準偏差（R,G,B）",
+  "Tile size (px)": "タイルサイズ（px）",
+  "The image is processed in tiles. Use the input size your model expects": "画像はタイルごとに処理されます。モデルが想定する入力サイズを指定してください",
+  "Tile overlap (px)": "タイルの重なり（px）",
+  "Open-source projects (MIT license)": "オープンソースプロジェクト（MIT ライセンス）",
+  "Only projects whose LICENSE file is MIT are listed. The buttons open the project page, where you choose and download a model or run the server yourself. Check each model's own license before use": "LICENSE ファイルが MIT のプロジェクトだけを掲載しています。ボタンはプロジェクトのページを開き、モデルの選択とダウンロード、サーバーの起動はご自身で行います。使用前に各モデル自体のライセンスも確認してください",
+  "Runtime used by the local ONNX method": "ローカル ONNX 方式で使うランタイム",
+  "Open page / download": "ページを開く／ダウンロード",
+  "Copy the link": "リンクをコピー",
+  "Perspective": "遠近補正",
+  "Upscale": "拡大／超解像",
+  "Remove watermark": "透かしを除去",
+  "Black & white": "白黒",
+  "Pixel art": "ピクセル化",
+  "Round corners": "角丸",
+  "Transparency": "透明度",
+  "Stickers": "ステッカー",
+  "Uses the AI method you set up (HTTP API or a local ONNX model). Nothing is downloaded or sent until you set one up and press the button": "設定した AI 方式（HTTP API またはローカル ONNX モデル）を使います。設定してボタンを押すまで、ダウンロードも送信も行われません",
+  "Camera maker": "カメラのメーカー",
+  "Camera model": "カメラの機種",
+  "Lens": "レンズ",
+  "Software": "ソフトウェア",
+  "Artist": "作成者",
+  "Copyright": "著作権",
+  "Date taken": "撮影日時",
+  "Orientation": "向き",
+  "Exposure time": "露出時間",
+  "Aperture": "絞り",
+  "Focal length": "焦点距離",
+  "35mm equivalent": "35mm 換算",
+  "Flash": "フラッシュ",
+  "Fired": "発光",
+  "Did not fire": "非発光",
+  "White balance": "ホワイトバランス",
+  "Pixel size (EXIF)": "ピクセルサイズ（EXIF）",
+  "GPS position": "GPS 位置",
+  "Map link": "地図リンク",
+  "Altitude": "高度",
+  "AI method: {0}": "AI 方式：{0}",
+  "AI is not set up yet": "AI はまだ設定されていません",
+  "Drag the four corners onto the corners of the area you want to straighten (1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left)": "補正したい領域の四隅に 4 つの角を合わせてください（1 左上、2 右上、3 右下、4 左下）",
+  "Set the output size myself": "出力サイズを指定する",
+  "Reset corners": "角をリセット",
+  "The small picture above shows the result. Convert applies it as a step you can still cancel": "上の小さな画像が結果です。「変換」で、まだ取り消せる手順として適用します",
+  "High-quality upscale": "高品質拡大",
+  "AI super resolution": "AI 超解像",
+  "Result: {0} × {1}": "結果：{0} × {1}",
+  "Smooth step-by-step enlargement plus sharpening. It does not invent new detail; use the AI method for that": "段階的に滑らかに拡大してシャープをかけます。新しいディテールは生成しません。必要な場合は AI 方式を使ってください",
+  "The image is sent to the AI method you set up. Large images can take a long time": "画像は設定した AI 方式に送られます。大きな画像は時間がかかることがあります",
+  "Built-in fill": "内蔵の補完",
+  "AI (your API)": "AI（自分の API）",
+  "Select with": "選択方法",
+  "Grow the selection": "選択範囲を広げる",
+  "The image and the mask are sent to your API. White mask pixels = the area to remove": "画像とマスクが API に送られます。マスクの白い部分＝除去する領域",
+  "Fills the painted area from the pixels around it. Works best on small marks over simple backgrounds; use the AI method for busy backgrounds": "塗った部分を周囲のピクセルで補完します。単純な背景の小さな印に向いています。複雑な背景には AI 方式を使ってください",
+  "Grain": "粒子",
+  "Grayscale": "グレースケール",
+  "Pure black & white": "純白黒",
+  "Two-color tone": "2 色トーン",
+  "Invert colors": "色を反転",
+  "Channel mix": "チャンネルミックス",
+  "Natural": "自然",
+  "Red filter (dark skies)": "赤フィルター（空が暗くなる）",
+  "Green filter (bright foliage)": "緑フィルター（緑が明るくなる）",
+  "Blue filter": "青フィルター",
+  "Threshold": "しきい値",
+  "Dither (keeps the grays as dots)": "ディザ（グレーをドットで表現）",
+  "Shadows": "シャドウ",
+  "Highlights": "ハイライト",
+  "Gaussian": "ガウス",
+  "Motion": "モーション",
+  "Zoom (radial)": "ズーム（放射）",
+  "Amount (% of width)": "量（幅に対する %）",
+  "Keep sharp": "シャープに保つ",
+  "Nothing (blur everything)": "なし（全体をぼかす）",
+  "Center (vignette blur)": "中央（周辺ぼかし）",
+  "Horizontal band (tilt-shift)": "水平の帯（ティルトシフト）",
+  "Sharp area size": "シャープな領域の大きさ",
+  "Band position": "帯の位置",
+  "Pixel size (% of width)": "ピクセルの大きさ（幅に対する %）",
+  "Palette": "パレット",
+  "Original colors": "元の色",
+  "4 grays": "4 階調グレー",
+  "Colors per channel (0 = off)": "チャンネルごとの色数（0 = オフ）",
+  "Dither": "ディザ",
+  "Exit preview": "プレビューを終了",
+  "Double line": "二重線",
+  "Drop shadow": "ドロップシャドウ",
+  "Width (% of the short side)": "幅（短辺に対する %）",
+  "Line color": "線の色",
+  "Outer corner radius": "外側の角丸",
+  "Draw inside the image (keep the size)": "画像の内側に描く（サイズを維持）",
+  "Radius (% of the short side)": "半径（短辺に対する %）",
+  "50% on a square image makes a circle": "正方形の画像で 50% にすると円になります",
+  "Corner color": "角の外側の色",
+  "Empty = transparent corners (save as PNG / WebP)": "空欄＝透明な角（PNG / WebP で保存）",
+  "Make a color transparent": "特定の色を透明にする",
+  "Transparent where dark (luminance → alpha)": "暗い部分を透明に（輝度 → 透明度）",
+  "Transparent where bright": "明るい部分を透明に",
+  "Change overall opacity": "全体の不透明度を変更",
+  "Fill transparent areas with a color": "透明な部分を色で塗りつぶす",
+  "Click the image to pick the color": "画像をクリックして色を選択",
+  "Fill color": "塗りつぶしの色",
+  "For AI background removal use the \"Remove background\" tool": "AI で背景を除去するには「背景を削除」ツールを使ってください",
+  "Your own text / emoji": "自分のテキスト／絵文字",
+  "Image sticker": "画像ステッカー",
+  "Cannot read the image": "画像を読み込めません",
+  "Selected sticker": "選択中のステッカー",
+  "Flip": "反転",
+  "Duplicate": "複製",
+  "Drag a sticker on the image to move it": "画像上でステッカーをドラッグして移動します",
+  "Click an emoji to add it, then drag it on the image": "絵文字をクリックして追加し、画像上でドラッグして位置を決めます",
+  "Clear all": "すべてクリア",
+  "Add a sticker first": "先にステッカーを追加してください",
+  "Original size": "元のサイズ",
+  "Current size": "現在のサイズ",
+  "Megapixels": "メガピクセル",
+  "File size": "ファイルサイズ",
+  "Has transparent pixels": "透明なピクセルあり",
+  "Opaque": "不透明",
+  "Average color": "平均色",
+  "Reading EXIF…": "EXIF を読み込み中…",
+  "EXIF information": "EXIF 情報",
+  "This image has no EXIF data (screenshots, edited and web images usually have none)": "この画像には EXIF データがありません（スクリーンショット、編集済み、Web 画像には通常ありません）",
+  "Saving from this editor re-encodes the image, so EXIF data (including GPS) is not kept in the saved file": "このエディターから保存すると画像が再エンコードされるため、EXIF（GPS を含む）は保存後のファイルに残りません",
+  "Copy all": "すべてコピー",
+  "Adjust & filters": "調整とフィルター",
+  "Draw & stickers": "描画とステッカー",
+  "Frame & corners": "枠と角丸",
+  "Info & EXIF": "情報と EXIF",
+  "Vintage": "ヴィンテージ",
+  "Faded": "色あせ",
+  "Matte": "マット",
+  "Dramatic": "ドラマチック",
+  "Pop": "ポップ",
+  "Noir": "ノワール",
+  "Cinema": "シネマ",
+  "Sunset": "夕焼け",
+  "Cyanotype": "サイアノタイプ",
+  "Polaroid": "ポラロイド",
+  "Remove background (AI)": "背景を削除（AI）",
+  "Super resolution": "超解像",
+  "Remove watermark / objects (AI)": "透かし／オブジェクトを除去（AI）",
+});
+/* [BatchCreate+] 外部路徑掛載的翻譯 */
+Object.assign(LANG_DATA["zh-TW"], {
+  "Linked external folder": "已連結的外部文件夾",
+  "Unmount external folder": "取消掛載外部文件夾",
+  "\"{0}\" is, or contains, a linked external folder: deleting it would delete the real files. Use \"Unmount external folder\" first": "「{0}」是（或包含）掛載的外部文件夾，直接刪除會連外部的真實文件一起刪掉。請先使用「取消掛載外部文件夾」",
+  "Mounted as {0}": "已掛載為 {0}",
+  "Linked, but the external folder cannot be reached right now (drive or network offline?)": "已連結，但目前連不到外部文件夾（磁碟或網路離線？）",
+  "This name already links to a different folder": "這個名稱已連結到另一個文件夾",
+  "A real folder or file with this name already exists in the vault": "庫內已有同名的真實文件夾或文件",
+  "Not mounted": "尚未掛載",
+  "This is a real folder, not a link. Nothing was removed": "這是真正的文件夾，不是連結，沒有移除任何東西",
+  "Cannot find the vault folder on disk": "找不到庫在磁碟上的位置",
+  "Folder not reachable: {0}": "連不到這個文件夾：{0}",
+  "The path is not a folder": "這個路徑不是文件夾",
+  "A folder that contains the vault, or lives inside it, cannot be mounted": "包含這個庫的文件夾，或庫裡面的文件夾，不能掛載",
+  "The link was created but cannot be used": "連結已建立但無法使用",
+  "Could not create the link: {0}": "無法建立連結：{0}",
+  "(On Windows, network paths need Developer Mode or administrator rights to create a link)": "（Windows 上的網路路徑需要開啟開發人員模式或系統管理員權限才能建立連結）",
+  "Mounted \"{0}\" in the vault. If it does not appear right away, wait a moment or reload Obsidian": "已把「{0}」掛載到庫內。如果沒有立刻出現，請稍等一下或重新載入 Obsidian",
+  "Mounted {0} external folders in the vault": "已把 {0} 個外部文件夾掛載到庫內",
+  "All mounts are in place": "所有掛載都正常",
+  "Remove the link \"{0}\" from the vault and turn this external path off? The files in the external folder are not touched": "要從庫內移除連結「{0}」並關閉這個外部路徑嗎？外部文件夾裡的文件不會被動到",
+  "Unmounted": "已取消掛載",
+  "Mounted in the vault": "庫內掛載",
+  "Check mounts": "重新檢查掛載",
+  "Mount folder in the vault": "庫內的掛載位置",
+  "Where the link is created inside the vault. Empty = External/<display name>. After mounting, this folder behaves like any other vault folder, so the Modify / Write / Delete switches do not apply": "連結在庫內建立的位置，留空 = External/<顯示名稱>。掛載之後這個文件夾就和庫內其他文件夾一樣，所以「修改／寫入／刪除」開關不再適用",
+  "Mount status": "掛載狀態",
+  "Mount": "掛載",
+  "Unmount": "取消掛載",
+  "Show folders outside the vault. Local / UNC / mapped-drive folders are mounted inside the vault as a link (External/…), so they behave like normal vault folders: move, edit, rename and search all work. WebDAV / URL paths stay in the separate External paths section and also work on mobile. Choose per account how the password is kept (plain text, encrypted or asked every time)": "顯示庫以外的文件夾。本機／UNC／對應磁碟機的文件夾會以連結掛載到庫內（External/…），和庫內文件夾完全一樣，可以移動、編輯、重新命名、搜索。WebDAV／網址路徑仍顯示在獨立的外部路徑區塊（手機也能用）。密碼的儲存方式可以逐個帳號設定（純文字、加密或每次輸入）",
+});
+Object.assign(LANG_DATA["zh-CN"], {
+  "Linked external folder": "已链接的外部文件夹",
+  "Unmount external folder": "取消挂载外部文件夹",
+  "\"{0}\" is, or contains, a linked external folder: deleting it would delete the real files. Use \"Unmount external folder\" first": "“{0}”是（或包含）挂载的外部文件夹，直接删除会连外部的真实文件一起删掉。请先使用“取消挂载外部文件夹”",
+  "Mounted as {0}": "已挂载为 {0}",
+  "Linked, but the external folder cannot be reached right now (drive or network offline?)": "已链接，但目前连不到外部文件夹（磁盘或网络离线？）",
+  "This name already links to a different folder": "这个名称已链接到另一个文件夹",
+  "A real folder or file with this name already exists in the vault": "库内已有同名的真实文件夹或文件",
+  "Not mounted": "尚未挂载",
+  "This is a real folder, not a link. Nothing was removed": "这是真正的文件夹，不是链接，没有移除任何东西",
+  "Cannot find the vault folder on disk": "找不到库在磁盘上的位置",
+  "Folder not reachable: {0}": "连不到这个文件夹：{0}",
+  "The path is not a folder": "这个路径不是文件夹",
+  "A folder that contains the vault, or lives inside it, cannot be mounted": "包含这个库的文件夹，或库里面的文件夹，不能挂载",
+  "The link was created but cannot be used": "链接已创建但无法使用",
+  "Could not create the link: {0}": "无法创建链接：{0}",
+  "(On Windows, network paths need Developer Mode or administrator rights to create a link)": "（Windows 上的网络路径需要开启开发人员模式或管理员权限才能创建链接）",
+  "Mounted \"{0}\" in the vault. If it does not appear right away, wait a moment or reload Obsidian": "已把“{0}”挂载到库内。如果没有立刻出现，请稍等一下或重新加载 Obsidian",
+  "Mounted {0} external folders in the vault": "已把 {0} 个外部文件夹挂载到库内",
+  "All mounts are in place": "所有挂载都正常",
+  "Remove the link \"{0}\" from the vault and turn this external path off? The files in the external folder are not touched": "要从库内移除链接“{0}”并关闭这个外部路径吗？外部文件夹里的文件不会被动到",
+  "Unmounted": "已取消挂载",
+  "Mounted in the vault": "库内挂载",
+  "Check mounts": "重新检查挂载",
+  "Mount folder in the vault": "库内的挂载位置",
+  "Where the link is created inside the vault. Empty = External/<display name>. After mounting, this folder behaves like any other vault folder, so the Modify / Write / Delete switches do not apply": "链接在库内创建的位置，留空 = External/<显示名称>。挂载之后这个文件夹就和库内其他文件夹一样，所以“修改／写入／删除”开关不再适用",
+  "Mount status": "挂载状态",
+  "Mount": "挂载",
+  "Unmount": "取消挂载",
+  "Show folders outside the vault. Local / UNC / mapped-drive folders are mounted inside the vault as a link (External/…), so they behave like normal vault folders: move, edit, rename and search all work. WebDAV / URL paths stay in the separate External paths section and also work on mobile. Choose per account how the password is kept (plain text, encrypted or asked every time)": "显示库以外的文件夹。本机／UNC／映射驱动器的文件夹会以链接挂载到库内（External/…），和库内文件夹完全一样，可以移动、编辑、重命名、搜索。WebDAV／网址路径仍显示在独立的外部路径区块（手机也能用）。密码的保存方式可以逐个账号设置（纯文本、加密或每次输入）",
+});
+/* [BatchCreate+] 資訊元素獨立樣式／修改時間 */
+Object.assign(LANG_DATA["zh-TW"], {
+  "Files: show modified time": "文件：顯示修改時間",
+  "Modified time": "修改時間",
+  "{0}: style": "{0}：樣式",
+  "Follow the default above": "跟隨上面的預設",
+  "The default for every item below: plain text (as now), or a rounded box tinted with the item's color. Each item below can override it with its own style": "下面每個項目的預設樣式：純文字（現在的樣子），或以帶有該項目顏色的圓角方框顯示。每個項目都可以在下面單獨設定自己的樣式",
+});
+Object.assign(LANG_DATA["zh-CN"], {
+  "Files: show modified time": "文件：显示修改时间",
+  "Modified time": "修改时间",
+  "{0}: style": "{0}：样式",
+  "Follow the default above": "跟随上面的默认",
+  "The default for every item below: plain text (as now), or a rounded box tinted with the item's color. Each item below can override it with its own style": "下面每个项目的默认样式：纯文本（现在的样子），或以带有该项目颜色的圆角方框显示。每个项目都可以在下面单独设置自己的样式",
+});
+/* 文件夾列的統計：檔案數、文件夾數（繁體） */
+Object.assign(LANG_DATA['zh-TW'], { "{0} files": "{0} 文件", "{0} folders": "{0} 文件夾" });
+/* [BatchCreate+] 分頁列：捲動按鈕／分頁管理開關／分頁顯示 */
+Object.assign(LANG_DATA["zh-TW"], {
+  "Show the scroll buttons": "顯示左右捲動按鈕",
+  "The left / right scroll buttons beside the tab bar (on by default). In the side tab bar they are the up / down buttons. Not used by the Overflow display": "分頁列旁邊的左／右捲動按鈕（預設開啟）。左／右側的分頁列則是上／下捲動按鈕。「溢出顯示」不會用到它們",
+  "Enable the tab manager": "開啟分頁管理",
+  "Shows the tab manager button, and the entry in the right-click menu of a tab (on by default)": "顯示分頁管理按鈕，以及分頁右鍵選單裡的「分頁管理」（預設開啟）",
+  "Tab display": "分頁顯示",
+  "How the tabs share the width of the tab bar (top / bottom tab bar only)": "分頁怎麼分配分頁列的寬度（只適用於上方／下方的分頁列）",
+  "Responsive (Obsidian default)": "響應顯示（預設，Obsidian 樣式）",
+  "Full titles (scroll with the mouse or the scroll buttons)": "完整顯示（多的用滑鼠滾輪或捲動按鈕）",
+  "Overflow (show what fits, the rest go into a \"more\" menu)": "溢出顯示（只顯示放得下的分頁，其餘收納到「更多」選單）",
+  "Dynamic truncation (only the active tab shows its full title)": "動態分頁截斷（點選其他分頁時，完整標題會跟著切換）",
+  "Truncated tab width": "截斷分頁的寬度",
+  "Width of the tabs that are not active (px)": "沒有作用中的分頁寬度（px）",
+  "More tabs": "更多分頁",
+});
+Object.assign(LANG_DATA["zh-CN"], {
+  "Show the scroll buttons": "显示左右滚动按钮",
+  "The left / right scroll buttons beside the tab bar (on by default). In the side tab bar they are the up / down buttons. Not used by the Overflow display": "分页栏旁边的左／右滚动按钮（默认开启）。左／右侧的分页栏则是上／下滚动按钮。“溢出显示”不会用到它们",
+  "Enable the tab manager": "开启分页管理",
+  "Shows the tab manager button, and the entry in the right-click menu of a tab (on by default)": "显示分页管理按钮，以及分页右键菜单里的“分页管理”（默认开启）",
+  "Tab display": "分页显示",
+  "How the tabs share the width of the tab bar (top / bottom tab bar only)": "分页怎么分配分页栏的宽度（只适用于上方／下方的分页栏）",
+  "Responsive (Obsidian default)": "响应显示（默认，Obsidian 样式）",
+  "Full titles (scroll with the mouse or the scroll buttons)": "完整显示（多的用鼠标滚轮或滚动按钮）",
+  "Overflow (show what fits, the rest go into a \"more\" menu)": "溢出显示（只显示放得下的分页，其余收纳到“更多”菜单）",
+  "Dynamic truncation (only the active tab shows its full title)": "动态分页截断（点击其他分页时，完整标题会跟着切换）",
+  "Truncated tab width": "截断分页的宽度",
+  "Width of the tabs that are not active (px)": "没有作用中的分页宽度（px）",
+  "More tabs": "更多分页",
+});
+/* [BatchCreate+] 分頁「最多顯示」設定 */
+Object.assign(LANG_DATA["zh-TW"], {
+  "Maximum tabs shown": "最多顯示的分頁數",
+  "0 = fill the bar: show as many tabs as fit. Any other number: show at most that many tabs (the active tab is always one of them) and put the rest into the \"more\" menu": "0 = 盡量鋪滿：放得下的分頁都顯示。設成其他數字時，最多只顯示這麼多個分頁（作用中的分頁一定會顯示），其餘收納到「更多」選單",
+});
+Object.assign(LANG_DATA["zh-CN"], {
+  "Maximum tabs shown": "最多显示的分页数",
+  "0 = fill the bar: show as many tabs as fit. Any other number: show at most that many tabs (the active tab is always one of them) and put the rest into the \"more\" menu": "0 = 尽量铺满：放得下的分页都显示。设成其他数字时，最多只显示这么多个分页（作用中的分页一定会显示），其余收纳到“更多”菜单",
+});
+/* [BatchCreate+] 日文：補齊新增的字串 */
+Object.assign(LANG_DATA["ja"], {
+  "Game Boy": "Game Boy",
+  "CGA": "CGA",
+  "PICO-8": "PICO-8",
+  "Linked external folder": "リンクされた外部フォルダ",
+  "Unmount external folder": "外部フォルダのマウントを解除",
+  "\"{0}\" is, or contains, a linked external folder: deleting it would delete the real files. Use \"Unmount external folder\" first": "「{0}」はマウントされた外部フォルダ（またはそれを含むフォルダ）です。このまま削除すると外部の実ファイルまで削除されます。先に「外部フォルダのマウントを解除」を使ってください",
+  "Mounted as {0}": "{0} としてマウント済み",
+  "Linked, but the external folder cannot be reached right now (drive or network offline?)": "リンクはありますが、現在外部フォルダに接続できません（ドライブまたはネットワークがオフライン？）",
+  "This name already links to a different folder": "この名前はすでに別のフォルダにリンクされています",
+  "A real folder or file with this name already exists in the vault": "保管庫内に同名の実フォルダまたはファイルがすでに存在します",
+  "Not mounted": "未マウント",
+  "This is a real folder, not a link. Nothing was removed": "これはリンクではなく実フォルダです。何も削除していません",
+  "Cannot find the vault folder on disk": "保管庫のフォルダがディスク上に見つかりません",
+  "Folder not reachable: {0}": "フォルダに接続できません：{0}",
+  "The path is not a folder": "このパスはフォルダではありません",
+  "A folder that contains the vault, or lives inside it, cannot be mounted": "保管庫を含むフォルダ、または保管庫の中にあるフォルダはマウントできません",
+  "The link was created but cannot be used": "リンクは作成されましたが、使用できません",
+  "Could not create the link: {0}": "リンクを作成できませんでした：{0}",
+  "(On Windows, network paths need Developer Mode or administrator rights to create a link)": "（Windows のネットワークパスでは、リンクの作成に開発者モードまたは管理者権限が必要です）",
+  "Mounted \"{0}\" in the vault. If it does not appear right away, wait a moment or reload Obsidian": "「{0}」を保管庫にマウントしました。すぐに表示されない場合は、しばらく待つか Obsidian を再読み込みしてください",
+  "Mounted {0} external folders in the vault": "{0} 個の外部フォルダを保管庫にマウントしました",
+  "All mounts are in place": "すべてのマウントは正常です",
+  "Remove the link \"{0}\" from the vault and turn this external path off? The files in the external folder are not touched": "保管庫からリンク「{0}」を削除し、この外部パスをオフにしますか？外部フォルダ内のファイルには影響しません",
+  "Unmounted": "マウントを解除しました",
+  "Mounted in the vault": "保管庫内のマウント",
+  "Check mounts": "マウントを再確認",
+  "Mount folder in the vault": "保管庫内のマウント先",
+  "Where the link is created inside the vault. Empty = External/<display name>. After mounting, this folder behaves like any other vault folder, so the Modify / Write / Delete switches do not apply": "保管庫内でリンクを作成する場所です。空欄 = External/<表示名>。マウント後はこのフォルダが保管庫内の他のフォルダと同じように扱われるため、「変更／書き込み／削除」のスイッチは適用されません",
+  "Mount status": "マウント状態",
+  "Mount": "マウント",
+  "Unmount": "マウント解除",
+  "Show folders outside the vault. Local / UNC / mapped-drive folders are mounted inside the vault as a link (External/…), so they behave like normal vault folders: move, edit, rename and search all work. WebDAV / URL paths stay in the separate External paths section and also work on mobile. Choose per account how the password is kept (plain text, encrypted or asked every time)": "保管庫の外にあるフォルダを表示します。ローカル／UNC／割り当て済みドライブのフォルダは、リンクとして保管庫内（External/…）にマウントされ、通常の保管庫フォルダと同じように移動・編集・名前変更・検索ができます。WebDAV／URL のパスは、これまでどおり独立した外部パスのセクションに表示されます（モバイルでも使えます）。パスワードの保存方法はアカウントごとに選べます（平文、暗号化、または毎回入力）",
+  "Files: show modified time": "ファイル：更新日時を表示",
+  "Modified time": "更新日時",
+  "{0}: style": "{0}：スタイル",
+  "Follow the default above": "上のデフォルトに従う",
+  "The default for every item below: plain text (as now), or a rounded box tinted with the item's color. Each item below can override it with its own style": "以下の各項目のデフォルトのスタイルです：プレーンテキスト（現在の表示）、またはその項目の色を付けた角丸のボックス。各項目は下で個別にスタイルを指定して上書きできます",
+  "Show the scroll buttons": "左右のスクロールボタンを表示",
+  "The left / right scroll buttons beside the tab bar (on by default). In the side tab bar they are the up / down buttons. Not used by the Overflow display": "タブバーの横にある左／右スクロールボタン（デフォルトでオン）。左／右サイドのタブバーでは上／下ボタンになります。「オーバーフロー表示」では使用されません",
+  "Enable the tab manager": "タブ管理を有効にする",
+  "Shows the tab manager button, and the entry in the right-click menu of a tab (on by default)": "タブ管理ボタンと、タブの右クリックメニューにある「タブ管理」を表示します（デフォルトでオン）",
+  "Tab display": "タブの表示",
+  "How the tabs share the width of the tab bar (top / bottom tab bar only)": "タブバーの幅をタブにどう割り当てるか（上／下のタブバーのみ）",
+  "Responsive (Obsidian default)": "レスポンシブ表示（デフォルト、Obsidian 標準）",
+  "Full titles (scroll with the mouse or the scroll buttons)": "フルタイトル表示（収まらない分はマウスホイールまたはスクロールボタンで）",
+  "Overflow (show what fits, the rest go into a \"more\" menu)": "オーバーフロー表示（収まるタブだけ表示し、残りは「その他」メニューへ）",
+  "Dynamic truncation (only the active tab shows its full title)": "動的な省略（アクティブなタブだけフルタイトルを表示。他のタブをクリックするとフルタイトルも移動）",
+  "Truncated tab width": "省略されたタブの幅",
+  "Width of the tabs that are not active (px)": "アクティブでないタブの幅（px）",
+  "More tabs": "その他のタブ",
+  "Maximum tabs shown": "表示するタブの最大数",
+  "0 = fill the bar: show as many tabs as fit. Any other number: show at most that many tabs (the active tab is always one of them) and put the rest into the \"more\" menu": "0 = バーいっぱいに表示（収まるだけのタブを表示）。それ以外の数値では、最大でその数のタブだけを表示し（アクティブなタブは必ず含まれます）、残りは「その他」メニューにまとめます",
+});
+/* [BatchCreate+] 3.1.0 審查：用詞統一、拆分語境不同的字串、補上新字串 */
+Object.assign(LANG_DATA["zh-TW"], {
+  "Number of colors": "顏色數",
+  "Line number": "行號",
+  "Filter effect": "濾鏡",
+  "Cycle layout": "循環切換版面",
+});
+Object.assign(LANG_DATA["zh-CN"], {
+  "Number of colors": "颜色数",
+  "Line number": "行号",
+  "Filter effect": "滤镜",
+  "Cycle layout": "循环切换版面",
+});
+Object.assign(LANG_DATA["ja"], {
+  "Number of colors": "色数",
+  "Line number": "行番号",
+  "Filter effect": "フィルター効果",
+  "Cycle layout": "レイアウトを順に切り替え",
+});
+/* [BatchCreate+] 圖片編輯器合併工具、用詞：文件名／擴展名、庫 */
+Object.assign(LANG_DATA["zh-TW"], {
+});
+Object.assign(LANG_DATA["zh-CN"], {
+});
+Object.assign(LANG_DATA["ja"], {
+});
+/* [BatchCreate+] 圖片編輯器合併工具、用詞：文件名／擴展名、庫 */
+Object.assign(LANG_DATA["zh-TW"], {
+  "Resize & upscale": "縮放與放大",
+  "Add watermark": "添加浮水印",
+});
+Object.assign(LANG_DATA["zh-CN"], {
+  "Resize & upscale": "缩放与放大",
+  "Add watermark": "添加水印",
+});
+Object.assign(LANG_DATA["ja"], {
+  "Resize & upscale": "サイズ変更と拡大",
+  "Add watermark": "透かしを追加",
 });
 const LANG_KEYS = Object.keys(LANG_DATA['zh-TW'] || {});
 let I18N = { code: 'en', map: null };
@@ -9067,7 +11533,7 @@ function yamlCoerce(type, text) {
   try { const v = parseYaml(s); return v === undefined || v === null ? s : v; } catch (e) { return s; }
 }
 const yamlHas = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-const yamlCmp = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+const yamlCmp = (a, b) => collate(String(a), String(b), { numeric: true, sensitivity: 'base' });
 // 依序套用操作（不修改傳入的物件）；op.files 有值時只作用在這些檔案
 function yamlApplyOps(obj, ops, path) {
   let o = JSON.parse(JSON.stringify(obj || {}));
@@ -9218,7 +11684,7 @@ function cnToNumber(s) {
 }
 const cnStyleOf = (s) => { const str = String(s === undefined || s === null ? '' : s).trim(); if (!Number.isFinite(cnToNumber(str))) return ''; return /[壹貳贰參叁叄肆伍陸陆柒捌玖拾佰仟]/.test(str) ? 'upper' : /[零〇一二兩两三四五六七八九十百千萬万]/.test(str) ? 'lower' : ''; };
 // 名稱排序：數字與中文數字依數值比較（第二章 < 第十章，一百零一 > 九十九）
-function natTokens(s, cn) {
+function natTokensRaw(s, cn) {
   const out = [];
   const re = cn ? /(\d+)|([零〇一二兩两三四五六七八九十百千萬万壹貳贰參叁叄肆伍陸陆柒捌玖拾佰仟]+)/g : /(\d+)/g;
   let last = 0, m;
@@ -9231,15 +11697,36 @@ function natTokens(s, cn) {
   if (last < s.length) out.push(s.slice(last));
   return out;
 }
+// 同一個名稱只切一次（排序時同一個名稱會被比較很多次）；比較器也只建立一次（localeCompare 帶選項每次都會重建）
+const NAT_CACHE = [new Map(), new Map()];
+const NAT_COLLATOR = (() => { try { return new Intl.Collator(undefined, { sensitivity: 'base' }); } catch (e) { return null; } })();
+function natTokens(s, cn) {
+  const m = NAT_CACHE[cn ? 1 : 0];
+  let t = m.get(s);
+  if (t) return t;
+  t = natTokensRaw(s, cn);
+  if (m.size > 60000) m.clear();
+  m.set(s, t);
+  return t;
+}
 function natCompare(a, b, cn) {
   const A = natTokens(String(a), cn), B = natTokens(String(b), cn);
   for (let i = 0; i < Math.min(A.length, B.length); i++) {
     const x = A[i], y = B[i];
     if (typeof x === 'number' && typeof y === 'number') { if (x !== y) return x - y; continue; }
-    const d = String(x).localeCompare(String(y), undefined, { sensitivity: 'base' });
+    const d = NAT_COLLATOR ? NAT_COLLATOR.compare(String(x), String(y)) : String(x).localeCompare(String(y), undefined, { sensitivity: 'base' });
     if (d) return d;
   }
   return A.length - B.length;
+}
+
+// 共用的比較器：localeCompare 帶選項時每次呼叫都會重建一個比較器，排序幾千個項目時很慢
+const COLLATORS = new Map();
+function collate(a, b, o) {
+  const k = o ? JSON.stringify(o) : '';
+  let c = COLLATORS.get(k);
+  if (!c) { try { c = new Intl.Collator(undefined, o); } catch (e) { c = { compare: (x, y) => String(x).localeCompare(String(y)) }; } COLLATORS.set(k, c); }
+  return c.compare(String(a), String(b));
 }
 const RENAME_REGEX_PRESETS = [
   ["Leading digits", '^\\d+[\\s._\\-)]*'],
@@ -9646,6 +12133,7 @@ const DEFAULT_MENU_LAYOUT = {
    "pin",
    "unpin",
    "bookmark",
+   "swap",
    "fol:6mm7uvx",
    "batchRename",
    "batchRenameInner",
@@ -9984,7 +12472,7 @@ class BatchRenameModal extends Modal {
   }
   onOpen() {
     const p = this.plugin, el = this.contentEl;
-    this.modalEl.addClass('ffm-batch-modal');
+    this.modalEl.addClass('ffm-batch-modal'); this.modalEl.addClass('ffm-fixh');
     this.updateTitle();
     const templates = p.settings.renameTemplates;
     new Setting(el).setName(_t("Template")).setDesc(_t("Pick a saved template to load its steps (none by default). Manage templates in the plugin settings"))
@@ -10339,13 +12827,131 @@ class BatchRenameModal extends Modal {
     const oldPaths = new Set(changes.map((x) => x.file.path));
     const needTemp = changes.some((x) => oldPaths.has(joinPath(parentPath(x.file.path), x.newName)));
     try {
-      if (needTemp) {
-        for (const x of changes) await fm.renameFile(x.file, joinPath(parentPath(x.file.path), `__ffm_tmp_${uid()}_${x.file.name}`));
-      }
-      for (const x of changes) await fm.renameFile(x.file, joinPath(parentPath(x.file.path), x.newName));
-      new Notice(_t("Renamed {0} items", changes.length));
+      const jobs = (needTemp ? changes.map((x) => ({ x, t: 1 })) : []).concat(changes.map((x) => ({ x, t: 2 })));
+      // 需要先改成暫時名稱時不提供中途取消，避免留下暫時檔名
+      const br = await runBatch(p, _t("Renaming"), jobs, (j) => (j.t === 1 ? fm.renameFile(j.x.file, joinPath(parentPath(j.x.file.path), `__ffm_tmp_${uid()}_${j.x.file.name}`)) : fm.renameFile(j.x.file, joinPath(parentPath(j.x.file.path), j.x.newName))), { stop: true, min: needTemp ? Infinity : 25, label: (j) => j.x.file.name });
+      if (br.fail) throw new Error(br.firstErr);
+      new Notice(br.cancelled ? _t("Cancelled") : _t("Renamed {0} items", changes.length));
     } catch (e) {
       console.error(e); new Notice(_t("Rename failed: ") + e.message);
+    }
+    this.close();
+    p.refreshAll();
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
+/* ---- 文件／文件名交換：兩個文件或兩個文件夾互換位置、名稱，或兩者一起換 ---- */
+class SwapModal extends Modal {
+  constructor(app, plugin, a, b) {
+    super(app);
+    this.plugin = plugin; this.items = [a, b];
+    this.mode = 'both'; this.keepExt = true; this.orderMode = 'auto';
+    this.checked = new Set([a.path, b.path]);
+    this.converted = null; this.plan = null; this.problem = '';
+  }
+  isFile() { return this.items[0] instanceof TFile; }
+  optKey() { return JSON.stringify([this.mode, this.keepExt, this.orderMode, [...this.checked].sort(), this.items.map((x) => x.path)]); }
+  buildPlan() {
+    const [A, B] = this.items, pa = parentPath(A.path), pb = parentPath(B.path), vault = this.app.vault;
+    const split = (f) => (f instanceof TFile && this.keepExt ? [f.basename, f.extension ? '.' + f.extension : ''] : [f.name, '']);
+    const [ba, ea] = split(A), [bb, eb] = split(B);
+    let nameA = A.name, nameB = B.name, dirA = pa, dirB = pb;
+    if (this.mode !== 'place') { nameA = bb + ea; nameB = ba + eb; }
+    if (this.mode !== 'name') { dirA = pb; dirB = pa; }
+    const plan = [[A, dirA, nameA], [B, dirB, nameB]].map(([file, dir, name]) => ({ file, dir, name, path: joinPath(dir, name), checked: this.checked.has(file.path), bad: '' }));
+    let problem = '';
+    const nested = A.path.startsWith(B.path + '/') || B.path.startsWith(A.path + '/');
+    if (nested) problem = _t("The two items are nested inside each other");
+    else if (!plan.every((x) => x.checked)) problem = _t("Both items must be checked");
+    else {
+      const own = new Set([A.path, B.path]);
+      for (const x of plan) {
+        if (!x.name || INVALID_NAME.test(x.name.replace(/\.[^.]*$/, ''))) x.bad = _t("Invalid name");
+        else if (x.path !== x.file.path && vault.getAbstractFileByPath(x.path) && !own.has(x.path)) x.bad = _t("An item with the same name already exists");
+        if (x.bad && !problem) problem = _t("\"{0}\" → \"{1}\": {2}", x.file.name, x.path, x.bad);
+      }
+      if (!problem && plan.every((x) => x.path === x.file.path)) problem = _t("Nothing would change with these settings");
+    }
+    this.problem = problem;
+    return plan;
+  }
+  onOpen() {
+    const el = this.contentEl;
+    this.modalEl.addClass('ffm-batch-modal');
+    this.titleEl.setText(this.isFile() ? _t("Swap two files") : _t("Swap two folders"));
+    el.createEl('p', { cls: 'setting-item-description', text: _t("Swap the places and/or the names of the two items. Links in your notes are updated.") });
+    new Setting(el).setName(_t("What to swap")).setDesc(_t("Places = each item moves into the other's folder. Names = the two names are exchanged where they are."))
+      .addDropdown((d) => {
+        d.addOption('both', _t("Places and names")).addOption('place', _t("Places only (files / folders)")).addOption('name', _t("Names only"));
+        d.setValue(this.mode).onChange((v) => { this.mode = v; this.touch(); });
+      });
+    if (this.isFile()) {
+      new Setting(el).setName(_t("Keep each file's extension")).setDesc(_t("Only the part before the extension is swapped"))
+        .addToggle((t) => t.setValue(this.keepExt).onChange((v) => { this.keepExt = v; this.touch(); }));
+    }
+    new Setting(el).setName(_t("Position in the manual order")).setDesc(_t("Only matters when the sort mode is manual"))
+      .addDropdown((d) => {
+        d.addOption('auto', _t("Automatic (names: keep own position; places: take the other's position)"));
+        d.addOption('own', _t("Each item keeps its own position")).addOption('other', _t("Each item takes the other's position")).addOption('none', _t("Leave it to the plugin"));
+        d.setValue(this.orderMode).onChange((v) => { this.orderMode = v; this.touch(); });
+      });
+    this.noteEl = el.createDiv({ cls: 'setting-item-description ffm-pending-note' });
+    this.problemEl = el.createDiv({ cls: 'ffm-problem' });
+    this.previewEl = el.createDiv({ cls: 'ffm-preview' });
+    new Setting(el)
+      .addButton((b) => b.setButtonText(_t("Cancel")).onClick(() => this.close()))
+      .addButton((b) => { this.convBtn = b; b.setButtonText(_t("Convert")).onClick(() => this.convert()); })
+      .addButton((b) => { this.applyBtn = b; b.setButtonText(_t("Apply")).setCta().onClick(() => this.apply()); });
+    this.renderPreview();
+  }
+  touch() { this.renderPreview(); }
+  convert() { this.plan = this.buildPlan(); if (this.problem) { this.converted = null; } else this.converted = this.optKey(); this.renderPreview(); }
+  fresh() { return !!this.converted && this.converted === this.optKey(); }
+  renderPreview() {
+    const plan = this.buildPlan(), ok = !this.problem, fresh = this.fresh();
+    this.problemEl.setText(this.problem);
+    this.noteEl.setText(fresh ? _t("Converted. Press Apply to swap.") : _t("The preview is not converted yet. Press Convert to confirm it."));
+    if (this.convBtn) this.convBtn.setDisabled(!ok || fresh);
+    if (this.applyBtn) this.applyBtn.setDisabled(!ok || !fresh);
+    const el = this.previewEl; el.empty();
+    const table = el.createEl('table');
+    plan.forEach((x) => {
+      const tr = table.createEl('tr');
+      if (x.bad) tr.addClass('is-bad');
+      if (!x.checked) tr.addClass('is-unchecked');
+      const cb = tr.createEl('td', { cls: 'ffm-check-cell' }).createEl('input', { type: 'checkbox' });
+      cb.checked = x.checked;
+      cb.onchange = () => { if (cb.checked) this.checked.add(x.file.path); else this.checked.delete(x.file.path); this.touch(); };
+      tr.createEl('td', { text: x.file.path });
+      tr.createEl('td', { text: '→' });
+      tr.createEl('td', { text: x.path });
+    });
+  }
+  async apply() {
+    if (this.problem || !this.fresh()) return;
+    const p = this.plugin, s = p.settings, fm = this.app.fileManager;
+    const [A, B] = this.items, plan = this.plan, pa = parentPath(A.path), pb = parentPath(B.path);
+    const pA = plan[0], pB = plan[1];
+    const so = s.manualOrder || {}, idxOf = (par, nm) => { const arr = so[par]; const i = arr ? arr.indexOf(nm) : -1; return i < 0 ? null : i; };
+    const iA = idxOf(pa, A.name), iB = idxOf(pb, B.name);
+    const om = this.orderMode === 'auto' ? (this.mode === 'name' ? 'own' : 'other') : this.orderMode;
+    const nA = A.name, nB = B.name;
+    try {
+      await fm.renameFile(A, joinPath(pa, `__ffm_tmp_${uid()}_${nA}`));
+      await fm.renameFile(B, pB.path);
+      await fm.renameFile(A, pA.path);
+      // 舊位置若還留著已不存在的名稱（重新命名事件沒清掉時），一併清除
+      [[pa, nA], [pb, nB]].forEach(([par, nm]) => { const arr = s.manualOrder[par]; if (arr && !this.app.vault.getAbstractFileByPath(joinPath(par, nm))) { const k = arr.indexOf(nm); if (k >= 0) arr.splice(k, 1); } });
+      if (om !== 'none') {
+        const jobs = [[A, pA.dir, om === 'own' ? iA : iB], [B, pB.dir, om === 'own' ? iB : iA]];
+        jobs.forEach(([f, par]) => { const arr = s.manualOrder[par]; if (arr) { const k = arr.indexOf(f.name); if (k >= 0) arr.splice(k, 1); } });
+        jobs.filter((j) => j[2] !== null).sort((x, y) => x[2] - y[2]).forEach(([f, par, idx]) => { const arr = s.manualOrder[par]; if (arr) arr.splice(Math.min(idx, arr.length), 0, f.name); });
+        await p.saveSettings();
+      }
+      new Notice(_t("Swapped \"{0}\" and \"{1}\"", nA, nB));
+    } catch (e) {
+      console.error(e); new Notice(_t("Swap failed: ") + e.message);
     }
     this.close();
     p.refreshAll();
@@ -10790,18 +13396,16 @@ Object.assign(BatchRenameModal.prototype, {
     }
     const made = [];
     let skipped = 0, replaced = 0, failed = 0, firstErr = '';
-    for (const x of todo) {
-      try {
-        if (x.reuse) continue;
-        if (x.conflict) {
-          if (this.choiceFor(x) !== 'overwrite') { skipped++; continue; }
-          const ex = findExisting(app.vault, x.target);
-          if (ex instanceof TFile) { await app.fileManager.trashFile(ex); replaced++; }
-        }
-        const f = await x.file._create(x.newName, x.target);
-        if (f) made.push(f);
-      } catch (e) { console.error(e); failed++; if (!firstErr) firstErr = e.message; }
-    }
+    await runBatch(p, _t("Creating files"), todo, async (x) => {
+      if (x.reuse) return;
+      if (x.conflict) {
+        if (this.choiceFor(x) !== 'overwrite') { skipped++; return; }
+        const ex = findExisting(app.vault, x.target);
+        if (ex instanceof TFile) { await app.fileManager.trashFile(ex); replaced++; }
+      }
+      const f = await x.file._create(x.newName, x.target);
+      if (f) made.push(f);
+    }, { label: (x) => x.newName, onError: (e) => { failed++; if (!firstErr) firstErr = e.message; } });
     if (failed) new Notice(_t("Create failed: ") + firstErr);
     const real = !folder.path || folder.path === '/' ? app.vault.getRoot() : findExisting(app.vault, folder.path) || folder;
     if (made.length) {
@@ -11435,9 +14039,8 @@ class SplitModal extends Modal {
       }
       if (o.orig === 'trash') await this.app.fileManager.trashFile(file);
       else if (o.orig === 'index') {
-        const { fm } = splitFrontmatter(this.raw);
         const links = created.map((f) => { let l = ''; try { l = this.app.fileManager.generateMarkdownLink(f, file.path); } catch (e) { l = `[[${f.basename}]]`; } return '- ' + l; });
-        await vault.modify(file, (fm ? fm.replace(/\s*$/, '\n') + '\n' : '') + links.join('\n') + '\n');
+        await vault.process(file, (cur) => { const { fm } = splitFrontmatter(cur); return (fm ? fm.replace(/\s*$/, '\n') + '\n' : '') + links.join('\n') + '\n'; });
       }
       new Notice(_t("Split into {0} files", created.length));
       p.revealItem(created[0]);
@@ -11629,26 +14232,30 @@ class ExportHtmlModal extends Modal {
       : files.map((f) => ({ files: [f], base: f.basename, dir: dirOf(f) }));
     // 各自導出時：連到其他一起導出的筆記，改成指向對應的 HTML 檔
     const outOf = new Map(files.map((f) => [f.path, { idx: 0, out: joinPath(dirOf(f) || '/', f.basename + '.html') }]));
-    let n = 0, skipped = 0, last = null; const outs = [];
+    let n = 0, skipped = 0, last = null, cancelled = false; const outs = [];
+    const prog = new FFMProgressModal(this.app, p, _t("Exporting HTML"), jobs.reduce((s0, j) => s0 + j.files.length, 0)); prog.open();
+    const addOut = (f) => { outs.push(f); prog.addOut(f); };
     try {
       for (const j of jobs) {
         o.curDir = j.dir;
-        const html = await p.buildHtml(j.files, o, single ? undefined : { mode: 'each', targets: outOf, curDir: j.dir });
+        const html = await p.buildHtml(j.files, Object.assign({}, o, { prog }), single ? undefined : { mode: 'each', targets: outOf, curDir: j.dir });
         await ensureFolderPath(vault, j.dir || '/');
         let path = joinPath(j.dir || '/', j.base + '.html');
         const ex = findExisting(vault, path);
         if (ex instanceof TFile) {
           if (o.exists === 'skip') { skipped++; continue; }
-          if (o.exists === 'overwrite') { await vault.modify(ex, html); n++; last = ex; outs.push(ex); continue; }
+          if (o.exists === 'overwrite') { await vault.modify(ex, html); n++; last = ex; addOut(ex); continue; }
           path = unusedPath(vault, path);
         } else if (ex) { path = unusedPath(vault, path); }
-        last = await vault.create(path, html); outs.push(last); n++;
+        last = await vault.create(path, html); addOut(last); n++;
       }
-    } catch (e) { console.error(e); new Notice(_t("Export failed: ") + e.message); return; }
+    } catch (e) { if (e && e.ffmCancel) cancelled = true; else { console.error(e); prog.finish({ state: 'failed', text: _t("Export failed: ") + e.message }); new Notice(_t("Export failed: ") + e.message); return; } }
     new Notice(_t("Exported {0} HTML files", n) + (skipped ? ' · ' + _t("Skipped {0}", skipped) : ''));
     if (outs.length) p.revealItem(outs[0], { extra: outs });
     if (o.open && last && typeof this.app.openWithDefaultApp === 'function') { try { await this.app.openWithDefaultApp(last.path); } catch (e) { /* ignore */ } }
-    this.close();
+    p.logExport(outs, 'HTML');
+    prog.finish({ state: cancelled ? 'cancelled' : 'done', text: cancelled ? _t("Export was cancelled: {0} files done", outs.length) : _t("Exported {0} files", outs.length) });
+    if (!cancelled) this.close();
     p.refreshAll();
   }
   onClose() { this.contentEl.empty(); }
@@ -11856,7 +14463,7 @@ class CoverPickModal extends Modal {
     };
     el.createDiv({ cls: 'ffm-cov-rec', text: _t("Recommended cover size: 1600 × 2560 px (ratio 5:8), at least 625 × 1000 px") });
     const list = el.createDiv({ cls: 'ffm-cov-list' });
-    const all = vault.getFiles().filter((f) => IMG_EXT.includes(String(f.extension).toLowerCase())).sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
+    const all = vault.getFiles().filter((f) => IMG_EXT.includes(String(f.extension).toLowerCase())).sort((a, b) => collate(a.path, b.path, { numeric: true }));
     const render = () => {
       list.empty();
       const ql = q.value.trim().toLowerCase(), items = all.filter((f) => !ql || f.path.toLowerCase().includes(ql)).slice(0, 120);
@@ -12036,21 +14643,24 @@ class ExportMdModal extends ExportHtmlModal {
     const lang = ['zh-TW', 'zh-CN', 'ja'].includes(I18N.code) ? I18N.code : 'en';
     const ro = { images: o.images !== false, attImage: o.attImage !== false, attVideo: false, attAudio: false, embed: true, keepLinks: false, links: 'jump', outLinks: false };
     const coverBytes = await this.coverBytes();
-    let n = 0, skipped = 0, last = null; const outs = [];
+    let n = 0, skipped = 0, last = null, cancelled = false; const outs = [];
+    const prog = new FFMProgressModal(this.app, p, _t("Exporting EPUB"), files.length); prog.open();
+    const addOut = (f) => { outs.push(f); prog.addOut(f); };
     const writeBin = async (path, u8) => {
       const ex = findExisting(vault, path), buf = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
       if (ex instanceof TFile) {
         if (o.exists === 'unique') path = unusedPath(vault, path);
         else if (o.exists === 'skip') { skipped++; return; }
-        else { await vault.modifyBinary(ex, buf); n++; last = ex; outs.push(ex); return; }
+        else { await vault.modifyBinary(ex, buf); n++; last = ex; addOut(ex); return; }
       } else if (ex) path = unusedPath(vault, path);
-      last = await vault.createBinary(path, buf); outs.push(last); n++;
+      last = await vault.createBinary(path, buf); addOut(last); n++;
     };
     const makeBook = async (list, title) => {
       const images = new Map(), targets = new Map();
       list.forEach((x, i) => targets.set(x.file.path, { idx: i + 1, out: 'chap' + (i + 1) + '.xhtml' }));
       const chapters = [];
       for (const [i, x] of list.entries()) {
+        await prog.next(x.file.basename);
         const ctx = { mode: 'each', targets, curDir: '', prefixFor: (pp) => 'n' + ((targets.get(pp) || {}).idx || 0) };
         let html = await p.renderNoteHtml(x.file, ro, ctx);
         const h1 = /^\s*<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(html);
@@ -12076,13 +14686,15 @@ class ExportMdModal extends ExportHtmlModal {
           await writeBin(joinPath(dir || '/', f.basename + '.epub'), await makeBook([{ file: f, chain: [] }], f.basename));
         }
       }
-    } catch (e) { console.error(e); new Notice(_t("Export failed: ") + e.message); return; }
+    } catch (e) { if (e && e.ffmCancel) cancelled = true; else { console.error(e); prog.finish({ state: 'failed', text: _t("Export failed: ") + e.message }); new Notice(_t("Export failed: ") + e.message); return; } }
     p.settings.mdExport = Object.assign({}, p.settings.mdExport || {}, { out: o.out, folders: o.folders, title: o.title, images: o.images, attImage: o.attImage, exists: o.exists, format: o.format, author: o.author, cover: this.coverPersist() });
     try { await p.saveSettings(); } catch (e) { /* ignore */ }
     new Notice(_t("Exported {0} EPUB files", n) + (skipped ? ' · ' + _t("Skipped {0}", skipped) : ''));
     if (outs.length) p.revealItem(outs[0], { extra: outs });
     if (o.open && last && typeof this.app.openWithDefaultApp === 'function') { try { await this.app.openWithDefaultApp(last.path); } catch (e) { /* ignore */ } }
-    this.close();
+    p.logExport(outs, 'EPUB');
+    prog.finish({ state: cancelled ? 'cancelled' : 'done', text: cancelled ? _t("Export was cancelled: {0} files done", outs.length) : _t("Exported {0} files", outs.length) });
+    if (!cancelled) this.close();
     p.refreshAll();
   }
   async doExport() {
@@ -12102,15 +14714,17 @@ class ExportMdModal extends ExportHtmlModal {
     const buckets = new Map();
     const st = { att, copied: 0, attDir: '', mdDir: '', bucket: (d) => { if (!buckets.has(d)) buckets.set(d, { map: new Map(), names: new Set(), written: new Set() }); return buckets.get(d); } };
     const included = new Set(files.map((f) => f.path));
-    let n = 0, skipped = 0, last = null; const outs = [];
+    let n = 0, skipped = 0, last = null, cancelled = false; const outs = [];
+    const prog = new FFMProgressModal(this.app, p, _t("Exporting Markdown"), files.length); prog.open();
+    const addOut = (f) => { outs.push(f); prog.addOut(f); };
     const writeMd = async (path, text) => {
       const ex = findExisting(vault, path);
       if (ex instanceof TFile) {
         if (sources.has(ex.path) || o.exists === 'unique') path = unusedPath(vault, path);
         else if (o.exists === 'skip') { skipped++; return; }
-        else { await vault.modify(ex, text); n++; last = ex; outs.push(ex); return; }
+        else { await vault.modify(ex, text); n++; last = ex; addOut(ex); return; }
       } else if (ex) path = unusedPath(vault, path);
-      last = await vault.create(path, text); outs.push(last); n++;
+      last = await vault.create(path, text); addOut(last); n++;
     };
     const rewrite = async (f, body, mdDir) => {
       st.mdDir = mdDir; st.attDir = joinPath(outDir || mdDir, attName);
@@ -12123,6 +14737,7 @@ class ExportMdModal extends ExportHtmlModal {
         let prev = [];
         const out = [];
         for (const f of files) {
+          await prog.next(f.name);
           const chain = o.folders !== false ? (chains.get(f.path) || []) : [];
           let k = 0;
           while (k < chain.length && k < prev.length && prev[k].path === chain[k].path) k++;
@@ -12147,6 +14762,7 @@ class ExportMdModal extends ExportHtmlModal {
         await writeMd(joinPath(dir || '/', (o.name || _t("Exported notes")) + '.md'), out.join('\n\n') + '\n');
       } else {
         for (const f of files) {
+          await prog.next(f.name);
           const chain = o.folders !== false ? (chains.get(f.path) || []) : [];
           const base = outDir || (f.parent && !f.parent.isRoot() ? f.parent.path : '');
           const dir = outDir && chain.length ? joinPath(outDir, chain.map((c) => c.name).join('/')) : base;
@@ -12156,13 +14772,15 @@ class ExportMdModal extends ExportHtmlModal {
           await writeMd(joinPath(dir || '/', f.name), fm + await rewrite(f, body, dir));
         }
       }
-    } catch (e) { console.error(e); new Notice(_t("Export failed: ") + e.message); return; }
+    } catch (e) { if (e && e.ffmCancel) cancelled = true; else { console.error(e); prog.finish({ state: 'failed', text: _t("Export failed: ") + e.message }); new Notice(_t("Export failed: ") + e.message); return; } }
     p.settings.mdExport = { out: o.out, folders: o.folders, title: o.title, frontmatter: o.frontmatter, images: o.images, attImage: o.attImage, attVideo: o.attVideo, attAudio: o.attAudio, attFile: o.attFile, attFolder: o.attFolder, exists: o.exists, format: o.format, author: o.author, cover: this.coverPersist() };
     try { await p.saveSettings(); } catch (e) { /* ignore */ }
     new Notice(_t("Exported {0} Markdown files", n) + (st.copied ? ' · ' + _t("{0} attachments copied", st.copied) : '') + (skipped ? ' · ' + _t("Skipped {0}", skipped) : ''));
     if (outs.length) p.revealItem(outs[0], { extra: outs });
     if (o.open && last && typeof this.app.openWithDefaultApp === 'function') { try { await this.app.openWithDefaultApp(last.path); } catch (e) { /* ignore */ } }
-    this.close();
+    p.logExport(outs, 'Markdown');
+    prog.finish({ state: cancelled ? 'cancelled' : 'done', text: cancelled ? _t("Export was cancelled: {0} files done", outs.length) : _t("Exported {0} files", outs.length) });
+    if (!cancelled) this.close();
     p.refreshAll();
   }
 }
@@ -12491,7 +15109,7 @@ class YamlEditModal extends Modal {
   nowStr(type) { return obsidian.moment().format(type === 'date' ? 'YYYY-MM-DD' : 'YYYY-MM-DDTHH:mm'); }
   firstKey() { return String(this.form.key || '').split('\n')[0].split('=')[0].trim(); }
   async onOpen() {
-    this.modalEl.addClass('ffm-yaml-modal');
+    this.modalEl.addClass('ffm-yaml-modal'); this.modalEl.addClass('ffm-fixh');
     this.titleEl.setText(_t("Batch edit YAML ({0} files)", this.files.length));
     await this.loadDocs();
     this.topEl = this.contentEl.createDiv({ cls: 'ffm-yaml-top' });
@@ -13015,20 +15633,19 @@ class YamlEditModal extends Modal {
   /* ---- 套用 ---- */
   async apply() {
     if (!this.ops.length) { new Notice(_t("There are no operations to apply")); return; }
-    let n = 0, skipped = 0;
+    let n = 0, skipped = 0; const todo = [];
     for (const f of this.files) {
       const d = this.docs.get(f.path);
       if (!d || !d.ok) { skipped++; continue; }
       if (!yamlChanged(d.obj, yamlApplyOps(d.obj, this.ops, f.path))) continue;
-      try {
-        await this.app.fileManager.processFrontMatter(f, (fm) => {
-          const cur = yamlApplyOps(fm, this.ops, f.path);
-          Object.keys(fm).forEach((k) => { delete fm[k]; });
-          Object.keys(cur).forEach((k) => { fm[k] = cur[k]; });
-        });
-        n++;
-      } catch (e) { skipped++; }
+      todo.push(f);
     }
+    const br = await runBatch(this.plugin, _t("Updating properties"), todo, (f) => this.app.fileManager.processFrontMatter(f, (fm) => {
+      const cur = yamlApplyOps(fm, this.ops, f.path);
+      Object.keys(fm).forEach((k) => { delete fm[k]; });
+      Object.keys(cur).forEach((k) => { fm[k] = cur[k]; });
+    }), { label: (f) => f.name });
+    n = br.ok; skipped += br.fail;
     new Notice(skipped ? _t("Updated {0} files, skipped {1}", n, skipped) : _t("Updated {0} files", n));
     this.close();
   }
@@ -13797,7 +16414,6 @@ class PropPanel {
     this.updateSel();
   }
   selProps() { return this.rows.filter((r) => r.type === 'prop' && this.sel.has(r.path)).map((r) => r.path); }
-  selValues() { return this.rows.filter((r) => r.type === 'value' && this.sel.has(r.path)); }
   selectAll() { this.sel = new Set(this.rows.filter((r) => r.type !== 'folder').map((r) => r.path)); this.updateSel(); }
   onKey(e) {
     const mod = e.ctrlKey || e.metaKey, k = (e.key || '').toLowerCase();
@@ -13872,7 +16488,7 @@ class AddPropValuesModal extends Modal {
 
 /* ------------------------------ 管理面板：欄位格式與展開文件 ------------------------------ */
 // 右鍵選單各項目的預設圖示（設定頁顯示用）
-const MENU_ICONS = {"openOther": "external-link", "findDup": "files", "newBase": "database", "newCanvas": "layout-dashboard", "newExcalidraw": "pencil-line", "pasteAbove": "chevrons-up", "pasteBelow": "chevrons-down", "quickMove": "move-vertical", "open": "file-text", "openTab": "square-plus", "openRight": "separator-vertical", "openWindow": "app-window", "showInFolder": "folder-search", "selectMode": "check-square", "addZone": "target", "removeZone": "x-circle", "createTemp": "folder-plus", "moveToTemp": "folder-input", "moveOutTemp": "folder-output", "copy": "copy", "cut": "scissors", "paste": "clipboard-paste", "copyPath": "link", "copyName": "copy", "copyFullPath": "link-2", "customCopy": "clipboard-list", "mergeFiles": "combine", "selectInside": "list-checks", "selectInsideFlat": "list-todo", "selectInsideExpanded": "list-tree", "exportHtml": "file-code", "exportMd": "file-down", "batchAppend": "text-cursor-input", "bookmark": "bookmark", "rename": "pencil", "batchRename": "files", "batchRenameInner": "files", "yamlEdit": "braces", "moveByTags": "tags", "moveByYaml": "folder-input", "appearance": "palette", "sortFolder": "arrow-up-down", "pin": "pin", "unpin": "pin-off", "moveUp": "arrow-up", "moveDown": "arrow-down", "outdent": "corner-left-up", "indent": "corner-right-down", "hideExclude": "eye-off", "selectAllVisible": "check-square", "selectAllAll": "check-check", "newNote": "file-plus", "newFolder": "folder-plus", "newTyped": "file-plus", "dailyNote": "calendar-plus", "batchCreate": "copy-plus", "properties": "info", "delete": "trash"};
+const MENU_ICONS = {"openOther": "external-link", "findDup": "files", "newBase": "database", "newCanvas": "layout-dashboard", "newExcalidraw": "pencil-line", "pasteAbove": "chevrons-up", "pasteBelow": "chevrons-down", "quickMove": "move-vertical", "open": "file-text", "openTab": "square-plus", "openRight": "separator-vertical", "openWindow": "app-window", "showInFolder": "folder-search", "selectMode": "check-square", "addZone": "target", "removeZone": "x-circle", "createTemp": "folder-plus", "moveToTemp": "folder-input", "moveOutTemp": "folder-output", "copy": "copy", "cut": "scissors", "paste": "clipboard-paste", "copyPath": "link", "copyName": "copy", "copyFullPath": "link-2", "customCopy": "clipboard-list", "mergeFiles": "combine", "selectInside": "list-checks", "selectInsideFlat": "list-todo", "selectInsideExpanded": "list-tree", "exportHtml": "file-code", "exportMd": "file-down", "batchAppend": "text-cursor-input", "bookmark": "bookmark", "swap": "arrow-left-right", "rename": "pencil", "batchRename": "files", "batchRenameInner": "files", "yamlEdit": "braces", "moveByTags": "tags", "moveByYaml": "folder-input", "appearance": "palette", "sortFolder": "arrow-up-down", "pin": "pin", "unpin": "pin-off", "moveUp": "arrow-up", "moveDown": "arrow-down", "outdent": "corner-left-up", "indent": "corner-right-down", "hideExclude": "eye-off", "selectAllVisible": "check-square", "selectAllAll": "check-check", "newNote": "file-plus", "newFolder": "folder-plus", "newTyped": "file-plus", "dailyNote": "calendar-plus", "batchCreate": "copy-plus", "properties": "info", "delete": "trash"};
 const TAG_COL_KEYS = ['num', 'state', 'name', 'note', 'last', 'count'];
 const PROP_COL_KEYS = ['num', 'type', 'name', 'count'];
 const panelKeys = (panel) => (panel instanceof TagPanel ? TAG_COL_KEYS : PROP_COL_KEYS);
@@ -13935,7 +16551,6 @@ function panelDecorate(panel) {
 }
 // 一次性依內容調整欄寬（不會持續自動調整）
 function panelAutoFit(panel, key) {
-  const isTag = panel instanceof TagPanel;
   const cols = Object.assign({}, panel.cols());
   const targets = key ? [key] : panelKeys(panel);
   targets.forEach((k) => {
@@ -13981,7 +16596,74 @@ function panelColMenu(panel, e, key) {
   m.addItem((i) => i.setTitle(_t('Auto-fit all columns')).setIcon('columns').onClick(() => (isAtt ? attAutoFit(panel, null) : panelAutoFit(panel, null))));
   m.addSeparator();
   m.addItem((i) => i.setTitle(_t('Reset this column')).setIcon('rotate-ccw').onClick(() => { delete all[key]; p.saveSoon(); panel.render(); }));
+  m.addSeparator();
+  m.addItem((i) => i.setTitle(_t("Columns: show and position…")).setIcon('columns-3').onClick(() => panel.openColumns()));
   m.showAtMouseEvent(e);
+}
+
+// ===== 欄位顯示與位置（標籤／屬性／附件管理共用） =====
+function colLayoutOf(cfg, keys) {
+  const order = (Array.isArray(cfg.colOrder) ? cfg.colOrder : []).filter((k) => keys.includes(k));
+  keys.forEach((k, i) => { if (!order.includes(k)) { const at = i ? order.indexOf(keys[i - 1]) : -1; order.splice(at + 1, 0, k); } });
+  return order;
+}
+class ColumnsModal extends Modal {
+  constructor(app, panel) { super(app); this.panel = panel; this.dragIdx = -1; }
+  onOpen() {
+    this.modalEl.addClass('ffm-col-modal');
+    this.titleEl.setText(_t("Columns: show and position…"));
+    this.contentEl.createEl('p', { cls: 'setting-item-description', text: _t("Tick the columns to show. Drag a row, or use the arrows, to change the order.") });
+    this.listEl = this.contentEl.createDiv({ cls: 'ffm-col-list' });
+    new Setting(this.contentEl)
+      .addButton((b) => b.setButtonText(_t("Reset to default")).onClick(() => this.set(this.panel.colDefs().map((d) => d[0]), this.panel.colDefaultHidden())))
+      .addButton((b) => b.setButtonText(_t("Close")).setCta().onClick(() => this.close()));
+    this.draw();
+  }
+  set(order, hidden) { this.panel.applyColLayout(order, hidden); this.draw(); }
+  draw() {
+    const defs = this.panel.colDefs(), order = this.panel.colOrderNow(), hidden = this.panel.colHiddenNow();
+    const lab = {}, req = new Set(); defs.forEach((d) => { lab[d[0]] = d[1]; if (d[2]) req.add(d[0]); });
+    this.listEl.empty();
+    const move = (from, to) => { if (from < 0 || to < 0 || from === to) return; const o = order.slice(), [x] = o.splice(from, 1); o.splice(to, 0, x); this.set(o, hidden); };
+    order.forEach((k, i) => {
+      const row = this.listEl.createDiv({ cls: 'ffm-col-row' }); row.draggable = true;
+      setIcon(row.createSpan({ cls: 'ffm-col-grip2' }), 'grip-vertical');
+      const cb = row.createEl('input', { type: 'checkbox' }); cb.checked = !hidden.has(k); cb.disabled = req.has(k);
+      cb.onchange = () => { const h = new Set(hidden); if (cb.checked) h.delete(k); else h.add(k); this.set(order, h); };
+      row.createSpan({ cls: 'ffm-col-name', text: lab[k] || k });
+      if (req.has(k)) row.createSpan({ cls: 'ffm-col-req', text: _t("Always shown") });
+      const up = row.createEl('button', { cls: 'ffm-x', text: '↑' }); up.disabled = i === 0; up.onclick = () => move(i, i - 1);
+      const dn = row.createEl('button', { cls: 'ffm-x', text: '↓' }); dn.disabled = i === order.length - 1; dn.onclick = () => move(i, i + 1);
+      row.addEventListener('dragstart', (e) => { this.dragIdx = i; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); } });
+      row.addEventListener('dragover', (e) => { e.preventDefault(); row.addClass('is-over'); });
+      row.addEventListener('dragleave', () => row.removeClass('is-over'));
+      row.addEventListener('drop', (e) => { e.preventDefault(); row.removeClass('is-over'); move(this.dragIdx, i); });
+    });
+  }
+  onClose() { this.contentEl.empty(); }
+}
+function mixColLayout(C, keys, defs, defHidden) {
+  C.prototype.colDefs = defs;
+  C.prototype.colDefaultHidden = function () { return new Set(defHidden || []); };
+  C.prototype.colOrderNow = function () { return colLayoutOf(this.cfg(), keys); };
+  C.prototype.colHiddenNow = function () { return new Set(this.cfg().colHidden || []); };
+  C.prototype.visKeys = function () { const h = this.colHiddenNow(); return this.colOrderNow().filter((k) => !h.has(k)); };
+  C.prototype.applyColLayout = function (order, hidden) { const c = this.cfg(); c.colOrder = order.slice(); c.colHidden = [...hidden]; this.plugin.saveSoon(); this.render(); };
+  C.prototype.openColumns = function () { new ColumnsModal(this.plugin.app, this).open(); };
+}
+mixColLayout(TagPanel, TAG_COL_KEYS, function () { return [['num', _t("No.")], ['state', _t("Status")], ['name', _t("Tag name"), true], ['note', _t("Tag note")], ['last', _t("Last used")], ['count', _t("Count")]]; });
+mixColLayout(PropPanel, PROP_COL_KEYS, function () { return [['num', _t("No.")], ['type', _t("Property type")], ['name', _t("Property name"), true], ['count', _t("Count")]]; });
+TagPanel.prototype.tpl = function () { const c = this.cols(); return this.visKeys().map((k) => c[k] + 'px').join(' '); };
+TagPanel.prototype.totalWidth = function () { const c = this.cols(); return this.visKeys().reduce((a, k) => a + c[k], 0); };
+PropPanel.prototype.tpl = TagPanel.prototype.tpl;
+PropPanel.prototype.totalWidth = TagPanel.prototype.totalWidth;
+// 欄位的可見與順序：用 CSS 的 order 與 display 套在表頭和每一列（儲存格仍照預設順序建立，所以原有的欄位格式功能不受影響）
+function panelApplyLayout(panel) {
+  if (!panel.headEl || !panel.bodyEl) return;
+  const keys = panelKeys(panel), vis = panel.visKeys();
+  const put = (cell, i) => { const k = keys[i]; if (!cell || !k) return; const at = vis.indexOf(k); cell.style.display = at < 0 ? 'none' : ''; cell.style.order = at < 0 ? '' : String(at); };
+  [...panel.headEl.querySelectorAll('.ffm-panel-hcell')].forEach((c, i) => put(c, i));
+  panel.bodyEl.querySelectorAll('.ffm-panel-row').forEach((row) => [...row.children].slice(0, keys.length).forEach((c, i) => put(c, i)));
 }
 // 分頁開啟的管理面板使用獨立的欄寬與欄位格式，不會和左側區域互相影響
 TagPanel.prototype.colsField = function () { return 'tagCols' + surfSuffix(this.standalone); };
@@ -13989,8 +16671,8 @@ PropPanel.prototype.colsField = function () { return 'propCols' + surfSuffix(thi
 (function wrapPanels() {
   [TagPanel, PropPanel].forEach((C) => {
     const rb = C.prototype.renderBody, rh = C.prototype.renderHead;
-    C.prototype.renderBody = function () { rb.call(this); panelDecorate(this); };
-    C.prototype.renderHead = function () { rh.call(this); panelDecorateHead(this); };
+    C.prototype.renderBody = function () { rb.call(this); panelDecorate(this); panelApplyLayout(this); };
+    C.prototype.renderHead = function () { rh.call(this); panelDecorateHead(this); panelApplyLayout(this); };
   });
   // 標籤：在標籤下方展開使用該標籤的文件
   const bm = TagPanel.prototype.buildModel;
@@ -14349,9 +17031,9 @@ class Pane {
       // 收合動畫：先複製目前展開的子層，重繪後放回去播放收合效果
       try {
         if (pl.settings.expandAnim !== false) {
-          const row = [...this.el.querySelectorAll('.ffm-row')].find((r) => r.dataset.path === path);
+          const row = this.rowOf(path);
           const kids = row && row.parentElement && [...row.parentElement.children].find((c) => c.classList && c.classList.contains('ffm-children'));
-          if (kids) this._ghost = { path, el: kids.cloneNode(true), h: kids.offsetHeight };
+          if (kids) { const g = kids.cloneNode(false); [...kids.children].slice(0, 60).forEach((c) => g.appendChild(c.cloneNode(true))); this._ghost = { path, el: g, h: kids.offsetHeight }; } // 收合動畫只需要畫面上看得到的前幾十列
         }
       } catch (e) { this._ghost = null; }
     } else { m[path] = true; pl._animPath = path; setTimeout(() => { if (pl._animPath === path) pl._animPath = null; }, 700); this._ghost = null; } // 展開動畫：旗標要放在 plugin 上（renderNode 讀的是 plugin._animPath）
@@ -14438,7 +17120,7 @@ class Pane {
     this.el.style.setProperty('--ffm-child-pad', ((this.indent && this.indent.pad) || 0) + 'px');
     this.el.style.setProperty('--ffm-pad-x', this.indent.padX + 'px');
     this.el.style.setProperty('--ffm-dim', String((Number(s.dimOpacity) || 35) / 100));
-    this.rows = [];
+    this.rows = []; this._lazy = [];
     this.bmSet = s.showBookmarkMark !== false ? p.bookmarkPaths() : new Set();
     this.pinSet = new Set(s.pinned);
     if (this.cfg.isZone) {
@@ -14466,7 +17148,7 @@ class Pane {
     this.el.scrollTop = scroll;
     this.placeGhost();
     if (this.pendingScroll) {
-      const target = [...this.el.querySelectorAll('.ffm-row')].find((r) => r.dataset.path === this.pendingScroll);
+      const target = (this.ensureRow(this.pendingScroll), this.rowOf(this.pendingScroll));
       if (target) { if (target.scrollIntoView) target.scrollIntoView({ block: 'center' }); this.pendingScroll = null; }
     }
   }
@@ -14475,7 +17157,7 @@ class Pane {
     const g = this._ghost; this._ghost = null;
     if (!g) return;
     try {
-      const row = [...this.el.querySelectorAll('.ffm-row')].find((r) => r.dataset.path === g.path);
+      const row = (this.ensureRow(g.path), this.rowOf(g.path));
       if (!row || !row.parentElement) return;
       g.el.addClass('ffm-ghost');
       g.el.style.pointerEvents = 'none';
@@ -14717,7 +17399,6 @@ class Pane {
   /* ---- 副檔名／文件資訊／統計／YAML／開啟符號：可自訂位置、排序、顏色、樣式與空間不足時的處理 ---- */
   renderMeta(row, file, folder, line1, textEl, layout) {
     const p = this.plugin, s = p.settings, part = s.part || {};
-    if (s.metaStyle === 'box') row.addClass('ffm-meta-box');
     const custom = layout === 'custom';
     const inlineOpen = s.openIconStyle === 'inline' && !folder && (s.showOpenIcon !== false || s.showTabButton !== false);
     const E = [];
@@ -14730,11 +17411,12 @@ class Pane {
       }
     } else {
       if (s.show.extension) add('ext', 'ext', file.extension);
-      if (s.show.ctime) add('ctime', 'info', fmtDate(file.stat.ctime));
-      if (s.show.size) add('size', 'info', p.fmtSize(file.stat.size));
+      if (s.show.ctime) add('ctime', 'ctime', fmtDate(file.stat.ctime));
+      if (s.show.mtime) add('mtime', 'mtime', fmtDate(file.stat.mtime));
+      if (s.show.size) add('size', 'size', p.fmtSize(file.stat.size));
       p.yamlItems(file).forEach((t) => add('yaml', 'yaml', t));
     }
-    if (inlineOpen) add('open', 'info', '');
+    if (inlineOpen) add('open', 'open', '');
     if (!E.length) return;
     const posOf = (pk) => {
       const v = part[pk] && part[pk].pos;
@@ -14763,6 +17445,8 @@ class Pane {
       const fit = (part[e.pk] && part[e.pk].fit) || 'keep';
       const txt = e.k === 'ext' && e.g[0] === 'b' ? '.' + e.text : e.text;
       const chip = g.createSpan({ cls: ['ffm-chip', 'ffm-chip-' + e.pk, 'ffm-fit-' + fit], text: txt });
+      // 每個元素各自決定要不要用方框；沒設定就跟隨「資訊樣式」
+      if (((part[e.pk] && part[e.pk].style) || (s.metaStyle === 'box' ? 'box' : 'default')) === 'box') { chip.addClass('is-box'); g.addClass('ffm-meta-boxed'); }
       const col = p.partColor(e.pk);
       if (col) { chip.style.color = col; chip.style.setProperty('--ffm-chip-c', col); }
       if (fit === 'ellipsis') g.addClass('ffm-has-ellipsis');
@@ -14799,6 +17483,7 @@ class Pane {
     const explorer = this.isExplorer();
     const expanded = folder && !explorer && this.isExpanded(file.path);
     const node = parentEl.createDiv({ cls: nat ? ['ffm-node', 'tree-item', folder ? 'nav-folder' : 'nav-file'].concat(folder && !expanded ? ['is-collapsed'] : []) : 'ffm-node' });
+    if (folder) node.__ffm = { file, depth, levelOnly }; // 展開／收合時只重畫這個資料夾用
     const row = node.createDiv({ cls: nat ? ['ffm-row', 'tree-item-self', folder ? 'nav-folder-title' : 'nav-file-title', 'is-clickable'].concat(folder ? ['mod-collapsible'] : []) : 'ffm-row' });
     row.dataset.path = file.path;
     row.draggable = Platform.isDesktop;
@@ -14835,6 +17520,7 @@ class Pane {
     }
     if (customIcon || this.noThemeIcons || !showKind) nameCls.push('ffm-no-theme-icon');
     const nameEl = line1.createSpan({ cls: nameCls, text: folder ? file.name : file.basename });
+    if (folder && p.extMountEntryAt(file.path)) { const lk = line1.createSpan({ cls: 'ffm-mount-mark' }); setIcon(lk, 'link'); lk.setAttr('aria-label', _t("Linked external folder")); } // 掛載的外部資料夾標記
     const stc = st && themeVal(st.color, st.colorDark), stb = st && themeVal(st.bg, st.bgDark);
     if (stc) nameEl.style.color = parseColor(stc, p.aliasMap);
     else { const pc = p.partColor(folder ? 'folder' : 'file'); if (pc) nameEl.style.color = pc; }
@@ -14931,7 +17617,78 @@ class Pane {
     if (folder && expanded) {
       const kids = node.createDiv({ cls: nat ? ['ffm-children', 'tree-item-children', 'nav-folder-children'] : 'ffm-children' });
       if (p.settings.expandAnim !== false && p._animPath === file.path) p.playExpandAnim(kids);
-      for (const kid of p.getChildren(file, levelOnly)) { if (this.cfg.foldersOnly && !(kid instanceof TFolder)) continue; this.renderNode(kids, kid, depth + 1, false); }
+      const list = [];
+      for (const kid of p.getChildren(file, levelOnly)) { if (this.cfg.foldersOnly && !(kid instanceof TFolder)) continue; list.push(kid); }
+      // 項目很多時分批渲染：先畫前面一批，捲到底部附近再自動載入下一批
+      const FIRST = 150, STEP = 200, n = list.length, first = Math.min(FIRST, n);
+      for (let i = 0; i < first; i++) this.renderNode(kids, list[i], depth + 1, false);
+      if (n > first) {
+        const more = kids.createDiv({ cls: 'ffm-more' });
+        const Lz = { list, pos: first, more, io: null };
+        const draw = () => more.setText(_t("Loading… {0} / {1}", Lz.pos, n));
+        Lz.load = (upto) => {
+          const end = Math.min(upto === undefined ? Lz.pos + STEP : upto, n);
+          if (end <= Lz.pos) return;
+          const tmp = document.createElement('div');
+          for (let i = Lz.pos; i < end; i++) this.renderNode(tmp, list[i], depth + 1, false);
+          while (tmp.firstChild) kids.insertBefore(tmp.firstChild, more);
+          Lz.pos = end;
+          if (Lz.pos >= n) { if (Lz.io) Lz.io.disconnect(); more.remove(); } else { draw(); if (Lz.io) { Lz.io.unobserve(more); Lz.io.observe(more); } }
+          try { if (p.focusDirs()) this.applyFocusDim(); } catch (e) { /* ignore */ }
+        };
+        draw();
+        if (typeof IntersectionObserver !== 'undefined') { Lz.io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) Lz.load(); }, { rootMargin: '900px' }); Lz.io.observe(more); }
+        else Lz.load(n);
+        (this._lazy || (this._lazy = [])).push(Lz);
+      }
+    }
+  }
+  rowSel(path) { return '.ffm-row[data-path="' + String(path).replace(/["\\]/g, '\\$&') + '"]'; }
+  rowOf(path) { return this.el.querySelector(this.rowSel(path)); }
+  // 把還沒畫出來的批次全部畫完（全選等需要完整列表的功能用）
+  loadAllLazy() {
+    for (let guard = 0; guard < 50; guard++) {
+      const pend = (this._lazy || []).filter((Lz) => Lz.pos < Lz.list.length && Lz.more.isConnected);
+      if (!pend.length) break;
+      pend.forEach((Lz) => Lz.load(Lz.list.length));
+    }
+  }
+  // 展開／收合一個資料夾：只重畫它自己（和它的子層），不再整棵樹重畫，所以不會隨檔案總數變慢
+  toggleFolderFast(path) {
+    const row = this.rowOf(path), node = row && row.parentElement, info = node && node.__ffm;
+    // 找不到、或同一個資料夾在畫面上出現不只一次（例如專注區的不同群組）→ 整棵重畫
+    if (!info || !(info.file instanceof TFolder) || this.isExplorer() || !node.parentElement || this.el.querySelectorAll(this.rowSel(path)).length > 1) { this.toggleExpanded(path); this.render(); return; }
+    this.toggleExpanded(path);
+    if (!this.swapNode(node, info)) { this.render(); return; }
+    this.placeGhost();
+    this.updateSelection();
+  }
+  swapNode(node, info) {
+    const keep = this.rows, tmp = document.createElement('div');
+    this.rows = [];
+    try { this.renderNode(tmp, info.file, info.depth, info.levelOnly); } catch (e) { this.rows = keep; console.error(e); return false; }
+    const sub = this.rows, fresh = tmp.firstElementChild;
+    this.rows = keep;
+    if (!fresh) return false;
+    // 列表：先拿掉舊子樹的所有列（分批載入的列是追加在列表後面的，不一定連續），再把新的插在這個資料夾後面
+    const path = info.file.path, pre = path + '/', i0 = keep.findIndex((f) => f.path === path);
+    const rest = keep.filter((f) => f.path !== path && !f.path.startsWith(pre));
+    if (i0 >= 0) rest.splice(i0, 0, ...sub); else rest.push(...sub);
+    keep.splice(0, keep.length, ...rest);
+    node.replaceWith(fresh);
+    // 換完之後：舊子樹的（以及已經載完、已脫離畫面的）分批載入器停掉並移除；新子樹的載入器已經在畫面上，會留下
+    this._lazy = (this._lazy || []).filter((Lz) => { if (!Lz.more.isConnected) { if (Lz.io) Lz.io.disconnect(); return false; } return true; });
+    try { this.applyFocusDim(); } catch (e) { /* ignore */ }
+    return true;
+  }
+  // 要定位的項目還沒渲染（在後面的批次）時，先把它所在的批次載入
+  ensureRow(path) {
+    const lz = this._lazy || [];
+    for (let k = 0; k < lz.length; k++) {
+      const Lz = lz[k];
+      if (Lz.pos >= Lz.list.length || !Lz.more.isConnected) continue;
+      const idx = Lz.list.findIndex((f) => f.path === path || path.startsWith(f.path + '/'));
+      if (idx >= Lz.pos) Lz.load(idx + 1);
     }
   }
 
@@ -14964,7 +17721,7 @@ class Pane {
     // 點資料夾旁邊的符號：只展開／收合
     if (folder && !mod && e.target.closest && e.target.closest('.collapse-icon')) {
       this.lastClick = null;
-      this.toggleExpanded(path); this.render();
+      this.toggleFolderFast(path);
       return;
     }
 
@@ -14981,7 +17738,7 @@ class Pane {
     const now = Date.now(), win = Number(s.doubleClickMs) || 300;
     if (!mod && this.lastClick && this.lastClick.path === path && now - this.lastClick.t < win) {
       this.lastClick = null;
-      if (folder && this.lastToggled === path) { this.toggleExpanded(path); this.render(); }
+      if (folder && this.lastToggled === path) { this.toggleFolderFast(path); }
       this.lastToggled = null;
       this.selection = new Set([path]); this.lastClicked = path;
       this.updateSelection();
@@ -15009,7 +17766,7 @@ class Pane {
       if (folder && this.cfg.onSelectFolder) this.cfg.onSelectFolder(file);
       if (folder && this.isExplorer() && !this.cfg.onSelectFolder) { p.navigate(path); return; }
       if (folder) {
-        if (!s.folderArrowOnly) { this.toggleExpanded(path); this.lastToggled = path; this.render(); }
+        if (!s.folderArrowOnly) { this.lastToggled = path; this.toggleFolderFast(path); }
         else this.updateSelection();
       } else {
         this.updateSelection();
@@ -15042,7 +17799,7 @@ class Pane {
     const rest = [...this.selection].filter((p) => !inRows.has(p)).map((p) => vault.getAbstractFileByPath(p)).filter(Boolean);
     return [...ordered, ...rest];
   }
-  selectAll() { this.selection = new Set(this.rows.map((f) => f.path)); this.updateSelection(); }
+  selectAll() { this.loadAllLazy(); this.selection = new Set(this.rows.map((f) => f.path)); this.updateSelection(); }
   selectEverything() {
     if (this.isExplorer()) { this.selectAll(); return; }
     const all = new Set();
@@ -15076,7 +17833,7 @@ class Pane {
   }
 
   startRenameByPath(path) {
-    const row = [...this.el.querySelectorAll('.ffm-row')].find((r) => r.dataset.path === path);
+    const row = (this.ensureRow(path), this.rowOf(path));
     const f = this.plugin.app.vault.getAbstractFileByPath(path);
     if (row && f) this.startRename(f, row);
   }
@@ -15664,8 +18421,6 @@ class FocusView extends ItemView {
   }
   updateIndicators() { this.allPanes().forEach((pn) => pn.updateIndicators()); }
 
-  // 左側區域：文件管理／標籤管理／屬性管理
-  applyLeftMode() { this.applyLayout(); const [lt] = this.areaTypes(); if (this.panelL && PANEL_TYPES.includes(lt)) this.panelL.render(); }
   refreshPanel() { if (!this.placed) return; ['L', 'R'].forEach((side) => { if (PANEL_TYPES.includes(this.placed[side]) && this['panel' + side]) this['panel' + side].render(); }); }
   renderTabs() {
     const p = this.plugin, s = p.settings;
@@ -15713,12 +18468,15 @@ class FocusFileManagerPlugin extends Plugin {
     this.addCommand({ id: 'open-focus-file-manager-main', name: _t("Open Focus File Manager in main area"), callback: () => this.activateView('main') });
     [['show-tree-only', _t("Show file manager only"), 'tree'], ['show-zone-only', _t("Show focus zone only"), 'zone'], ['show-both', _t("Show both"), 'both']].forEach(([id, name, mode]) =>
       this.addCommand({ id, name, callback: () => this.setLayoutMode(mode) }));
-    this.addCommand({ id: 'cycle-layout', name: _t("Cycle view (File manager → Focus zone → Both)"), callback: () => this.cycleLayoutMode() });
+    this.addCommand({ id: 'cycle-layout', name: _t("Cycle layout"), callback: () => this.cycleLayoutMode() });
     this.addCommand({ id: 'run-automation-check', name: _t("Run automation check now"), callback: () => this.autoTick(true, true) }); // [BatchCreate+]
-    this.app.workspace.onLayoutReady(() => { this.startAutomation(); this.initActivityLog(); }); // [BatchCreate+]
+    this.app.workspace.onLayoutReady(() => { this.startAutomation(); this.initActivityLog(); this.applyLogColors(); }); // [BatchCreate+]
     this.app.workspace.onLayoutReady(() => { try { this.tabBar = new TabBarManager(this); this.tabBar.start(); } catch (e) { console.error(e); } });
     this.app.workspace.onLayoutReady(() => setTimeout(() => { try { this.scanExternalMenuItems(); this.saveSoon(); } catch (e) { /* ignore */ } }, 4000)); // 啟動後掃描一次，語言改變時自動搬移舊設定
     this.installKeyNav();
+    this.installMountGuard(); // 掛載的外部資料夾：防止在庫內被整個刪除
+    this.registerEvent(this.app.vault.on('rename', (file, oldPath) => this.extMountOnRename(file, oldPath)));
+    this.app.workspace.onLayoutReady(() => { try { this.extMountSyncAll(false); } catch (e) { console.error(e); } }); // 本機外部路徑 → 啟動時確認掛載
     this.registerEvent(this.app.workspace.on('editor-drop', (evt, editor, view) => this.onEditorDrop(evt, editor, view)));
     this.registerEvent(this.app.workspace.on('css-change', () => { this.applySelectFrame(); this.refreshAll(); })); // 切換亮／暗主題時，套用對應的顏色
     this.tagTerms = [];
@@ -15801,6 +18559,7 @@ class FocusFileManagerPlugin extends Plugin {
     if (Array.isArray(d.extIconList)) s.extIconList = d.extIconList.map((r) => ({ ext: String((r && r.ext) || ''), icon: String((r && r.icon) || '') }));
     ffmSyncTypeExts(s);
     s.part = Object.assign({}, d.part || {});
+    if (s.part.info) { ['ctime', 'mtime', 'size'].forEach((k) => { if (!s.part[k]) s.part[k] = Object.assign({}, s.part.info); }); delete s.part.info; } // 舊版：建立時間和大小共用一組外觀設定，現在各自獨立
     s.yamlShow = Object.assign({}, DEFAULT_SETTINGS.yamlShow, d.yamlShow || {});
     if (!Array.isArray(s.cycleOrder)) s.cycleOrder = DEFAULT_SETTINGS.cycleOrder.slice();
     if (!Array.isArray(s.cycleOff)) s.cycleOff = [];
@@ -16164,7 +18923,7 @@ class FocusFileManagerPlugin extends Plugin {
     await leaf.setViewState({ type: VIEW_TYPE, active: true });
     ws.revealLeaf(leaf);
   }
-  refreshAll() { this._iconIds = null; this._tcache = new Map(); this.views.forEach((v) => v.refresh()); }
+  refreshAll() { this._iconIds = null; this._tcache = new Map(); this._kidsGen = (this._kidsGen || 0) + 1; this.views.forEach((v) => v.refresh()); }
 
   findMainLeaf() {
     const ws = this.app.workspace;
@@ -16276,7 +19035,23 @@ class FocusFileManagerPlugin extends Plugin {
     this._tcache.set(key, v);
     return v;
   }
+  // 排序結果快取：資料夾內容、排序設定、置頂、手動順序都沒變就直接用上次的結果（展開／收合不用每次重新排序幾千個項目）
   getChildren(folder, levelOnly) {
+    const s = this.settings, mode = s.sortMode || 'default', ch = folder.children;
+    const tm = /^(mtime|ctime)-/.exec(mode);
+    const sig = [this._kidsGen || 0, mode, s.sortFolderPos, s.sortFoldersFirst, s.sortChineseNumerals, s.showExcluded, s.hiddenList, (s.pinned || []).join('\n'),
+      mode === 'manual' && s.manualOrder && s.manualOrder[folder.path] ? s.manualOrder[folder.path].join('\n') : '',
+      tm ? ch.map((c) => (c instanceof TFile ? c.stat[tm[1]] : 0)).join(',') : '', ch.length, ch.map((c) => c.name).join('\n')].join('\u0001');
+    const ck = folder.path + '|' + (levelOnly ? 1 : 0);
+    if (!this._kidsCache) this._kidsCache = new Map();
+    const hit = this._kidsCache.get(ck);
+    if (hit && hit.sig === sig) return hit.kids.slice();
+    const kids = this.getChildrenRaw(folder, levelOnly);
+    if (this._kidsCache.size > 400) this._kidsCache.clear();
+    this._kidsCache.set(ck, { sig, kids });
+    return kids.slice();
+  }
+  getChildrenRaw(folder, levelOnly) {
     const s = this.settings, mode = s.sortMode || 'default';
     let kids = [...folder.children];
     if (levelOnly) kids = kids.filter((k) => k instanceof TFile);
@@ -16441,10 +19216,12 @@ class FocusFileManagerPlugin extends Plugin {
     try { await this.app.fileManager.renameFile(file, np); } catch (e) { new Notice(_t("Rename failed: ") + e.message); }
   }
   async deleteFiles(files) {
+    const mnt = files.find((f) => this.extMountWithin(f.path));
+    if (mnt) { new Notice(_t("\"{0}\" is, or contains, a linked external folder: deleting it would delete the real files. Use \"Unmount external folder\" first", mnt.name || mnt.path), 8000); return; }
     const list = pruneNested(files);
     if (!list.length) return;
     new ConfirmModal(this.app, _t("Delete {0} items? (moved to trash per Obsidian settings)", list.length), async () => {
-      for (const f of list) { try { await this.app.fileManager.trashFile(f); } catch (e) { new Notice(_t("Delete failed: ") + e.message); } }
+      await runBatch(this, _t("Deleting"), list, (f) => this.app.fileManager.trashFile(f), { label: (f) => f.name, onError: (e) => new Notice(_t("Delete failed: ") + e.message) });
     }).open();
   }
   getPlugin(id) { return this.app.plugins && this.app.plugins.plugins ? this.app.plugins.plugins[id] : null; }
@@ -16616,7 +19393,7 @@ class FocusFileManagerPlugin extends Plugin {
       if (!path) return;
       const f = this.app.vault.getAbstractFileByPath(path);
       if (f instanceof TFile) add(f);
-      else if (f instanceof TFolder) { const walk = (d) => [...d.children].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })).forEach((c) => (c instanceof TFolder ? walk(c) : add(c))); walk(f); }
+      else if (f instanceof TFolder) { const walk = (d) => [...d.children].sort((a, b) => collate(a.name, b.name, { numeric: true })).forEach((c) => (c instanceof TFolder ? walk(c) : add(c))); walk(f); }
     });
     return out;
   }
@@ -16765,6 +19542,15 @@ class FocusFileManagerPlugin extends Plugin {
   }
 
   /* ---- 剪貼簿（含跨庫） ---- */
+  // 附件被哪些筆記引用：{附件路徑 → [{path: 筆記, n: 次數}]}。筆記有更新時自動重算
+  attachRefs() {
+    if (!this._refEvt) { this._refEvt = true; this.registerEvent(this.app.metadataCache.on('resolved', () => { this._refIdx = null; })); }
+    if (this._refIdx) return this._refIdx;
+    const idx = new Map(), rl = this.app.metadataCache.resolvedLinks || {};
+    for (const src of Object.keys(rl)) for (const [dst, n] of Object.entries(rl[src])) { if (dst === src) continue; (idx.get(dst) || idx.set(dst, []).get(dst)).push({ path: src, n }); }
+    idx.forEach((v) => v.sort((a, b) => collate(a.path, b.path, { numeric: true })));
+    return (this._refIdx = idx);
+  }
   basePath() { try { return this.app.vault.adapter.getBasePath ? this.app.vault.adapter.getBasePath() : ''; } catch (e) { return ''; } }
   async copySelection(pane, cut) {
     const files = pruneNested(pane.getSelectedFiles());
@@ -17014,6 +19800,17 @@ class FocusFileManagerPlugin extends Plugin {
       for (let k = i - 1; k >= 0; k--) { const pos = out.indexOf(defaultIds[k]); if (pos >= 0) { at = pos + 1; break; } }
       out.splice(at, 0, id);
     });
+    // 新增的「編輯影片」固定放在「編輯圖片」下方、「編輯音頻」放在「編輯影片」下方（只調整一次，之後照你自己的排序）
+    const S2 = S || this.settings;
+    if (S2 && !S2.menuPinV2 && defaultIds.includes('editVideo')) {
+      [['editVideo', 'editImage'], ['editAudio', 'editVideo']].forEach(([id, anchor]) => {
+        const ai = out.indexOf(anchor), ii = out.indexOf(id);
+        if (ai < 0 || ii < 0) return;
+        if (ii !== ai + 1) { out.splice(ii, 1); out.splice(out.indexOf(anchor) + 1, 0, id); }
+        if (S2.menuAssign) { if (S2.menuAssign[anchor]) S2.menuAssign[id] = S2.menuAssign[anchor]; else delete S2.menuAssign[id]; }
+      });
+      S2.menuPinV2 = true;
+    }
     return out;
   }
   /* ---- 標籤／屬性／附件管理的右鍵選單：與檔案管理相同的「功能清單」，可在設定中調整 ---- */
@@ -17048,6 +19845,7 @@ class FocusFileManagerPlugin extends Plugin {
       E('outdent', 7, _t("Move up one level"), has, () => { const t = tg(); return [mk(_t("Move up one level"), 'corner-left-up', () => p.tagOutdent(t))]; }),
       E('indent', 7, _t("Move down one level"), has, () => { const t = tg(); return [mk(_t("Move down one level"), 'corner-right-down', () => p.tagIndent(pn, t))]; }),
       E('colFormat', 8, _t("Column format…"), () => !!(e && panelColKey(e)), () => [mk(_t("Column format…"), 'columns', () => panelColMenu(pn, e, panelColKey(e)))]),
+      E('colLayout', 8, _t("Columns: show and position…"), () => !!pn, () => [mk(_t("Columns: show and position…"), 'columns-3', () => pn.openColumns())]),
     ];
   }
   propMenuRegistry(pn, e, r) {
@@ -17080,6 +19878,7 @@ class FocusFileManagerPlugin extends Plugin {
       E('outdent', 6, _t("Move up one level"), has, () => { const n = pr(); return [mk(_t("Move up one level"), 'corner-left-up', () => p.propToFolder(n, null))]; }),
       E('indent', 6, _t("Move down one level"), has, () => { const n = pr(); return [mk(_t("Move down one level"), 'corner-right-down', () => p.propIndent(pn, n))]; }),
       E('colFormat', 7, _t("Column format…"), () => !!(e && panelColKey(e)), () => [mk(_t("Column format…"), 'columns', () => panelColMenu(pn, e, panelColKey(e)))]),
+      E('colLayout', 7, _t("Columns: show and position…"), () => !!pn, () => [mk(_t("Columns: show and position…"), 'columns-3', () => pn.openColumns())]),
     ];
   }
   attachMenuRegistry(pn, e, it) {
@@ -17093,6 +19892,15 @@ class FocusFileManagerPlugin extends Plugin {
       E('openOther', 1, _t("Open with another app…"), () => !!(it && it.file && HAS_NODE && Platform.isDesktop), () => [mk(_t("Open with another app…"), 'external-link', () => p.openWithOther(it.file))]),
       E('preview', 1, _t("Preview"), () => !!(it && pn.canPreview(it)), () => [mk(_t("Preview"), 'eye', () => pn.preview(it))]),
       E('editImage', 1, _t("Edit image"), () => !!(it && sel().some(ieIsEditable)), () => { const imgs = sel().filter(ieIsEditable); return [mk(imgs.length > 1 ? _t("Edit images ({0})", imgs.length) : _t("Edit image"), 'image-plus', () => p.openImageEditor(imgs, () => pn.reload(true)))]; }), // [Image editor]
+      E('editVideo', 1, _t("Edit video"), () => !!(it && HAS_NODE && Platform.isDesktop && sel().some(veIsVideo)), () => { const vs = sel().filter(veIsVideo); return [mk(_t("Edit video"), 'clapperboard', () => p.openVideoEditor(vs, () => pn.reload(true)))]; }),
+      E('editAudio', 1, _t("Edit audio"), () => !!(it && HAS_NODE && Platform.isDesktop && sel().some(aeIsAudio)), () => { const as = sel().filter(aeIsAudio); return [mk(_t("Edit audio"), 'audio-lines', () => p.openAudioEditor(as, () => pn.reload(true)))]; }),
+      E('selectMode', 4, _t("Selection mode (enter / exit)"), () => true, () => [pn && pn.selectMode ? mk(_t("Exit selection mode"), 'x', () => pn.exitSelectMode()) : mk(_t("Enter selection mode"), 'check-square', () => pn.enterSelectMode(it))]),
+      E('selectAll', 4, _t("Select all"), () => true, () => [mk(_t("Select all"), 'check-check', () => pn.selectAll())]),
+      E('copyName', 3, _t("Copy names"), () => !!(it && it.file), () => { const items = sel().filter((x) => x.file); return [mk(_t("Copy names"), 'copy', () => { navigator.clipboard.writeText(items.map((x) => x.file.name).join('\n')); new Notice(_t("Copied")); })]; }),
+      E('copyPath', 3, _t("Copy path"), () => !!(it && it.file), () => { const items = sel().filter((x) => x.file); return [mk(_t("Copy path"), 'copy', () => { navigator.clipboard.writeText(items.map((x) => x.file.path).join('\n')); new Notice(_t("Copied")); })]; }),
+      E('copyFullPath', 3, _t("Copy device path"), () => !!(it && it.file && HAS_NODE), () => { const items = sel().filter((x) => x.file); return [mk(_t("Copy device path"), 'copy', () => { navigator.clipboard.writeText(items.map((x) => nodePath.join(p.basePath(), x.file.path)).join('\n')); new Notice(_t("Copied")); })]; }),
+      E('readQr', 3, _t("Read QR code from image"), () => !!(it && it.file && QR_IMG_MIME[String(it.file.extension).toLowerCase()]), () => [mk(_t("Read QR code from image"), 'scan-line', () => p.openQrCode(it.file, { scan: it.file }))]),
+      E('qrCode', 3, _t("Custom QR code…"), () => !!(it && it.file), () => [mk(_t("Custom QR code…"), 'qr-code', () => p.openQrCode(it.file))]),
       E('findDup', 6, _t("Find duplicate / similar files…"), () => true, () => { const fl = sel().filter((x) => x.file).map((x) => x.file); return [mk(_t("Find duplicate / similar files…"), 'files', () => p.openDupFinder(fl))]; }),
       E('renameAtt', 6, _t("Rename"), () => !!(it && it.file && sel().filter((x) => x.file).length === 1), () => [mk(_t("Rename"), 'pencil', () => new TextPromptModal(p.app, _t("Rename"), it.file.basename, async (v) => {
         const nn = v.replace(/[\\/:*?"<>|]/g, '').trim(); if (!nn || nn === it.file.basename) return;
@@ -17122,6 +19930,7 @@ class FocusFileManagerPlugin extends Plugin {
       E('showInFm', 3, _t("Show in the file manager"), () => !!(it && it.file), () => [mk(_t("Show in the file manager"), 'folder-search', () => p.revealItem(it.file))]),
       E('delete', 3, _t("Delete"), () => !!(it && it.file), () => { const items = sel(); return [mk(_t("Delete"), 'trash', () => new ConfirmModal(p.app, _t("Move {0} files to the trash?", items.length), async () => { for (const x of items) if (x.file) await p.app.fileManager.trashFile(x.file); pn.sel.clear(); pn.render(); }).open())]; }),
       E('colFormat', 4, _t("Column format…"), () => !!(e && panelColKey(e)), () => [mk(_t("Column format…"), 'columns', () => panelColMenu(pn, e, panelColKey(e)))]),
+      E('colLayout', 4, _t("Columns: show and position…"), () => !!pn, () => [mk(_t("Columns: show and position…"), 'columns-3', () => pn.openColumns())]),
       E('manageCats', 5, _t("Manage categories…"), () => !it, () => [mk(_t("Manage categories…"), 'folder-cog', () => pn.manageCats())]),
     ];
   }
@@ -17159,11 +19968,23 @@ class FocusFileManagerPlugin extends Plugin {
       { id: 'copyPath', group: 5, label: _t("Copy path"), show: () => true, items: () => [it(_t("Copy path"), 'link', () => p.copyPaths(sel, false))] },
       { id: 'copyName', group: 5, label: _t("Copy names"), show: () => true, items: () => [it(_t("Copy names"), 'copy', () => p.copyNames(sel))] },
       { id: 'copyFullPath', group: 5, label: _t("Copy device path"), show: () => true, items: () => [it(_t("Copy device path"), 'link-2', () => p.copyPaths(sel, true))] },
+      { id: 'toExternal', group: 4, label: _t("Move / copy to an external path…"), show: () => p.hasExternal() && sel.length > 0 && !sel.some((f) => f.parent === null),
+        items: () => [it(_t("Move to an external path…"), 'hard-drive-upload', () => p.vaultToExternal(sel, true)), it(_t("Copy to an external path…"), 'hard-drive-upload', () => p.vaultToExternal(sel, false))] },
       { id: 'customCopy', group: 5, label: _t("Custom copy…"), show: () => true, items: () => [it(_t("Custom copy…"), 'clipboard-list', () => new CustomCopyModal(p.app, p, sel).open())] }, // [BatchCreate+]
       { id: 'bookmark', group: 5, label: _t("Add / remove bookmark"), show: () => !!p.getBookmarks(),
         items: () => [it(sel.every((f) => p.findBookmark(f.path)) ? _t("Remove bookmark") : _t("Add bookmark"), 'bookmark', () => p.toggleBookmarks(sel))] },
+      { id: 'swap', group: 5, label: _t("Swap files / names…"), show: () => sel.length === 2 && (sel.every((f) => f instanceof TFile) || sel.every((f) => f instanceof TFolder)),
+        items: () => [it(_t("Swap files / names…"), 'arrow-left-right', () => new SwapModal(p.app, p, sel[0], sel[1]).open())] },
       { id: 'editImage', group: 1, label: _t("Edit image"), show: () => sel.some((f) => f instanceof TFile && ieIsEditable({ ext: f.extension })),
         items: () => { const imgs = sel.filter((f) => f instanceof TFile && ieIsEditable({ ext: f.extension })).map((f) => ({ file: f, name: f.name, ext: f.extension })); return [it(imgs.length > 1 ? _t("Edit images ({0})", imgs.length) : _t("Edit image"), 'image-plus', () => p.openImageEditor(imgs, () => p.requestRefresh()))]; } },
+      { id: 'editVideo', group: 1, label: _t("Edit video"), show: () => HAS_NODE && Platform.isDesktop && sel.some((f) => f instanceof TFile && VE_EXT.includes(f.extension.toLowerCase())),
+        items: () => { const vs = sel.filter((f) => f instanceof TFile && VE_EXT.includes(f.extension.toLowerCase())).map((f) => ({ file: f, name: f.name, ext: f.extension })); return [it(_t("Edit video"), 'clapperboard', () => p.openVideoEditor(vs, () => p.requestRefresh()))]; } },
+      { id: 'editAudio', group: 1, label: _t("Edit audio"), show: () => HAS_NODE && Platform.isDesktop && sel.some((f) => f instanceof TFile && AE_EXT.includes(f.extension.toLowerCase())),
+        items: () => { const as = sel.filter((f) => f instanceof TFile && AE_EXT.includes(f.extension.toLowerCase())).map((f) => ({ file: f, name: f.name, ext: f.extension })); return [it(_t("Edit audio"), 'audio-lines', () => p.openAudioEditor(as, () => p.requestRefresh()))]; } },
+      { id: 'readQr', group: 5, label: _t("Read QR code from image"), show: () => sel.length === 1 && sel[0] instanceof TFile && !!QR_IMG_MIME[sel[0].extension.toLowerCase()],
+        items: () => [it(_t("Read QR code from image"), 'scan-line', () => p.openQrCode(sel[0], { scan: sel[0] }))] },
+      { id: 'qrCode', group: 5, label: _t("Custom QR code…"), show: () => true,
+        items: () => [it(_t("Custom QR code…"), 'qr-code', () => p.openQrCode(sel[0] || file))] },
       { id: 'rename', group: 6, label: _t("Rename"), show: () => true, items: () => [it(_t("Rename"), 'pencil', () => pane.startRenameByPath(file.path))] },
       { id: 'findDup', group: 6, label: _t("Find duplicate / similar files…"), show: () => true, items: () => [it(_t("Find duplicate / similar files…"), 'files', () => p.openDupFinder(sel))] },
       { id: 'batchRename', group: 6, label: _t("Batch rename…"), show: () => true, items: () => [it(_t("Batch rename… ({0})", sel.length), 'files', () => new BatchRenameModal(p.app, p, sel).open())] },
@@ -17230,6 +20051,8 @@ class FocusFileManagerPlugin extends Plugin {
         );
         return out;
       })(),
+      { id: 'unmountExt', group: 10, label: _t("Unmount external folder"), show: () => sel.length === 1 && sel[0] instanceof TFolder && !!p.extMountEntryAt(sel[0].path),
+        items: () => [it(_t("Unmount external folder"), 'unlink', () => p.extUnmountConfirm(p.extMountEntryAt(sel[0].path)))] },
       { id: 'properties', group: 10, label: _t("Properties…"), show: () => true, items: () => [it(_t("Properties…"), 'info', () => new PropertiesModal(p.app, p, sel).open())] },
       { id: 'delete', group: 10, label: _t("Delete"), show: () => true, items: () => [it(_t("Delete"), 'trash', () => p.deleteFiles(sel))] },
     ];
@@ -17364,19 +20187,20 @@ class FocusFileManagerPlugin extends Plugin {
       if (!cache) continue;
       const inline = (cache.tags || []).map((t) => ({ t, act: fn(t.tag.replace(/^#/, '')) })).filter((x) => x.act && x.act.kind !== 'keep');
       if (inline.length) {
-        let text = await vault.read(f);
         inline.sort((a, b) => b.t.position.start.offset - a.t.position.start.offset);
-        for (const { t, act } of inline) {
-          const s0 = t.position.start.offset, e0 = t.position.end.offset;
-          if (act.kind === 'remove') {
-            const cut = s0 > 0 && text[s0 - 1] === ' ' && (e0 >= text.length || /\s/.test(text[e0])) ? s0 - 1 : s0;
-            text = text.slice(0, cut) + text.slice(e0);
-          } else {
-            const rep = act.kind === 'rename' ? '#' + act.to : t.tag.replace(/^#/, '');
-            text = text.slice(0, s0) + rep + text.slice(e0);
+        await vault.process(f, (text) => {
+                  for (const { t, act } of inline) {
+            const s0 = t.position.start.offset, e0 = t.position.end.offset;
+            if (act.kind === 'remove') {
+              const cut = s0 > 0 && text[s0 - 1] === ' ' && (e0 >= text.length || /\s/.test(text[e0])) ? s0 - 1 : s0;
+              text = text.slice(0, cut) + text.slice(e0);
+            } else {
+              const rep = act.kind === 'rename' ? '#' + act.to : t.tag.replace(/^#/, '');
+              text = text.slice(0, s0) + rep + text.slice(e0);
+            }
           }
-        }
-        await vault.modify(f, text);
+return text;
+        });
         changed++;
       }
       const fm = cache.frontmatter;
@@ -17648,13 +20472,9 @@ class FocusFileManagerPlugin extends Plugin {
     return out;
   }
   async editFrontmatterOf(pred, edit) {
-    let n = 0;
-    for (const f of this.app.vault.getMarkdownFiles()) {
-      const fm = (this.app.metadataCache.getFileCache(f) || {}).frontmatter;
-      if (!fm || !pred(fm)) continue;
-      try { await this.app.fileManager.processFrontMatter(f, edit); n++; } catch (e) { console.error(e); }
-    }
-    return n;
+    const list = this.app.vault.getMarkdownFiles().filter((f) => { const fm = (this.app.metadataCache.getFileCache(f) || {}).frontmatter; return fm && pred(fm); });
+    const r = await runBatch(this, _t("Updating properties"), list, (f) => this.app.fileManager.processFrontMatter(f, edit), { label: (f) => f.name });
+    return r.ok;
   }
   async setPropType(names, type) {
     const mtm = this.app.metadataTypeManager;
@@ -18044,7 +20864,7 @@ const NULL_SETTING = new Proxy(function () {}, { get: (tt, k) => (k === '__ffmNu
 function GSetting(el) { return SETTING_SKIP ? NULL_SETTING : new Setting(el); }
 function setIconG(el, id) { if (el && el.__ffmNull) return; return setIcon(el, id); }
 const SETTING_CATS = [['general', "General", 'settings'], ['display', "Display & markers", 'eye'], ['tabs', "Tab bar", 'panel-top'], ['appearance', "Appearance", 'palette'], ['menu', "Right-click menu", 'mouse-pointer-click'], ['keys', "Keyboard operation", 'keyboard'], ['batch', "Batch & templates", 'files'], ['export', "Export HTML", 'file-output'], ['auto', "Automation", 'zap'], ['ext', "External paths", 'folder-symlink']];
-const SETTING_HEADS = [["Language", 'general'], ["Behavior", 'general'], ["Layout & toolbar", 'general'], ["Sorting & exclusion", 'general'], ["Clicks & opening files", 'general'], ["Open icons", 'display'], ["Element appearance", 'display'], ["YAML info", 'display'], ["Dragging", 'general'], ["New items, pasting & highlight", 'general'], ["Last-modified property", 'general'], ["Other behavior", 'general'], ["Displayed info", 'display'], ["Folder counts", 'display'], ["File info", 'display'], ["Name display", 'display'], ["Open-file markers", 'display'], ["Appearance & theme compatibility", 'appearance'], ["Indent guides & styles", 'appearance'], ["Text size", 'appearance'], ["Pin & bookmark marks", 'appearance'], ["Icons & expand arrow", 'appearance'], ["Right-click menu", 'menu'], ["Hotkeys", 'keys'], ["Keyboard operation", 'keys'], ["Daily note templates", 'batch'], ["Batch rename templates", 'batch'], ["Export HTML", 'export'], ["Automation", 'auto'], ["External paths", 'ext'], ["Activity log", 'general'], ["Tab bar", 'tabs'], ["Frames when the notes area is split", 'tabs'], ["New tabs", 'tabs'], ["Closing a tab", 'tabs'], ["Attachment manager", 'general'], ["Drag & drop links", 'general']];
+const SETTING_HEADS = [["Language", 'general'], ["Behavior", 'general'], ["Layout & toolbar", 'general'], ["Sorting & exclusion", 'general'], ["Clicks & opening files", 'general'], ["Open icons", 'display'], ["Element appearance", 'display'], ["YAML info", 'display'], ["Dragging", 'general'], ["New items, pasting & highlight", 'general'], ["Last-modified property", 'general'], ["Other behavior", 'general'], ["Displayed info", 'display'], ["Folder counts", 'display'], ["File info", 'display'], ["Name display", 'display'], ["Open-file markers", 'display'], ["Appearance & theme compatibility", 'appearance'], ["Activity log colors", 'appearance'], ["Indent guides & styles", 'appearance'], ["Text size", 'appearance'], ["Pin & bookmark marks", 'appearance'], ["Icons & expand arrow", 'appearance'], ["Right-click menu", 'menu'], ["Hotkeys", 'keys'], ["Keyboard operation", 'keys'], ["Daily note templates", 'batch'], ["Batch rename templates", 'batch'], ["Export HTML", 'export'], ["Automation", 'auto'], ["External paths", 'ext'], ["Activity log", 'general'], ["Tab bar", 'tabs'], ["Frames when the notes area is split", 'tabs'], ["New tabs", 'tabs'], ["Closing a tab", 'tabs'], ["Attachment manager", 'general'], ["Drag & drop links", 'general']];
 const settingCatOf = (translated) => { for (const [key, cat] of SETTING_HEADS) if (_t(key) === translated) return cat; return 'general'; };
 const settingKeyOf = (translated) => { for (const [key] of SETTING_HEADS) if (_t(key) === translated) return key; return ''; };
 function jumpToHeading(tab) {
@@ -18065,6 +20885,8 @@ const DEFAULT_TABCFG = {
   bgColor: '', bgColorDark: '',
   pathHover: false, pathDelay: 800, pathMode: 'overlay', barHover: false, barDelay: 800, barMode: 'overlay',
   newPage: 'default', newPagePath: '', newPosAll: false, dupPos: 'next',
+  scrollBtns: true, manager: true, // 左右捲動按鈕／分頁管理（預設開啟）
+  display: 'responsive', collapsedW: 110, overflowMax: 0, // 分頁顯示：responsive 響應（Obsidian 預設）| full 完整 | overflow 溢出 | dynamic 動態截斷
 };
 class TabBarManager {
   constructor(plugin) { this.p = plugin; this.known = new Set(); this.related = new Map(); this.raf = 0; this.lastActive = null; }
@@ -18098,14 +20920,15 @@ class TabBarManager {
     this.known = new Set(this.leaves().map((l) => l.id)); this.lastActive = ws.getMostRecentLeaf ? ws.getMostRecentLeaf() : null;
     p.registerEvent(ws.on('layout-change', () => this.onLayout()));
     p.registerEvent(ws.on('active-leaf-change', (leaf) => { if (leaf && leaf.parent && this.leaves().includes(leaf)) { this.lastActive = leaf; } this.schedule(); }));
-    p.registerEvent(ws.on('css-change', () => this.schedule()));
+    p.registerEvent(ws.on('css-change', () => { this.tdTick = (this.tdTick || 0) + 1; this.schedule(); })); // 字型／主題變了，標題寬度也要重量
+    p.registerEvent(p.app.vault.on('rename', () => this.schedule())); // 分頁標題變了，溢出模式要重新計算寬度
     p.registerDomEvent(window, 'resize', () => this.schedule());
     this.bindDrag(); this.hoverInit();
     try {
       const root0 = document.querySelector('.workspace-split.mod-root');
       if (root0 && window.MutationObserver) {
         const own = (n) => !!(n.classList && (n.classList.contains('ffm-native-extra') || n.classList.contains('ffm-tabdock'))) || (n.nodeType === 3);
-        this.mo = new MutationObserver((ms) => { if (ms.some((m) => !(m.target.closest && m.target.closest('.ffm-tabdock')) && !(m.target.classList && m.target.classList.contains('ffm-tabdock')) && !(((m.addedNodes.length || m.removedNodes.length)) && [...m.addedNodes, ...m.removedNodes].every(own)))) this.schedule(); });
+        this.mo = new MutationObserver((ms) => { if (ms.some((m) => !(m.target.closest && m.target.closest('.ffm-tabdock, .view-content')) && !(m.target.classList && m.target.classList.contains('ffm-tabdock')) && !(((m.addedNodes.length || m.removedNodes.length)) && [...m.addedNodes, ...m.removedNodes].every(own)))) this.schedule(); });
         this.mo.observe(root0, { childList: true, subtree: true });
       }
     } catch (e) { /* ignore */ }
@@ -18117,7 +20940,10 @@ class TabBarManager {
   teardown() {
     if (this.ro) this.ro.disconnect();
     if (this.mo) this.mo.disconnect();
-    ['ffm-hide-view-path', 'ffm-tabs-hide', 'ffm-tabpos-v', 'ffm-tabpos-left', 'ffm-tabpos-right', 'ffm-tabpos-bottom', 'ffm-tabs-icons'].forEach((c) => document.body.classList.remove(c));
+    ['ffm-hide-view-path', 'ffm-tabs-hide', 'ffm-tabpos-v', 'ffm-tabpos-left', 'ffm-tabpos-right', 'ffm-tabpos-bottom', 'ffm-tabs-icons', 'ffm-tabmode-full', 'ffm-tabmode-overflow', 'ffm-tabmode-dynamic'].forEach((c) => document.body.classList.remove(c));
+    document.body.style.removeProperty('--ffm-tab-collapsed-w');
+    document.querySelectorAll('.mod-root .workspace-tab-header-container').forEach((cont) => { const inner = cont.querySelector('.workspace-tab-header-container-inner'); if (inner) this.tabSizesClear(inner, this.tabHeads(inner)); delete cont.dataset.ffmTd; });
+    this.tabWatch(false); if (this.tdRetry) { clearTimeout(this.tdRetry); this.tdRetry = 0; } if (this.tdSettleT) { clearTimeout(this.tdSettleT); this.tdSettleT = 0; }
     this.removeDock(); this.nativeExtras(false);
     ['ffm-hh-path', 'ffm-hh-bar', 'ffm-hh-path-show', 'ffm-hh-bar-show', 'ffm-dock-dragging', 'ffm-tabbar-bg', 'ffm-hh-path-push', 'ffm-hh-bar-push'].forEach((c) => document.body.classList.remove(c));
     document.body.style.removeProperty('--ffm-tabbar-bg');
@@ -18183,6 +21009,7 @@ class TabBarManager {
     // 兩個都開懸浮隱藏時：標題列要排在分頁列下面，不能疊在同一個位置
     try { const hc = document.querySelector('.mod-root .workspace-tab-header-container'); const hgt = hc ? hc.offsetHeight : 0; if (hgt > 0) b.style.setProperty('--ffm-tabbar-h', hgt + 'px'); } catch (e) { /* ignore */ }
     if (!this.menuBusy()) this.nativeExtras(!v && c.show !== false);
+    if (!this.menuBusy()) this.tabDisplay(!v && c.show !== false);
     b.style.setProperty('--ffm-tab-w', Math.max(60, Number(c.vWidth) || 180) + 'px');
     { const bg = themeVal(c.bgColor, c.bgColorDark); b.classList.toggle('ffm-tabbar-bg', !!bg); if (bg) b.style.setProperty('--ffm-tabbar-bg', parseColor(bg, this.p.aliasMap || {})); else b.style.removeProperty('--ffm-tabbar-bg'); }
     try { if (!this.menuBusy()) this.dock(); } catch (e) { this.dockSig = ''; console.error('[ffm tabs] dock', e); }
@@ -18217,14 +21044,14 @@ class TabBarManager {
     // 內容：每個窗格一段，平分高度
     const real = this.leaves(), leaves = real.concat(this.domLeaves(real)), act = ws.getMostRecentLeaf ? ws.getMostRecentLeaf() : null;
     const groups = new Map(); leaves.forEach((l) => { const g = l.parent; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(l); });
-    const sig = [c.pos, c.vIcons, c.frames, c.frameWidth, (c.colors || []).join(), act && act.id, leaves.map((l) => l.id + '|' + (l.getDisplayText ? l.getDisplayText() : '') + '|' + (l.getIcon ? l.getIcon() : '')).join(';'), [...groups.keys()].map((g) => (g && g.children ? g.children.length : 0)).join()].join('#');
+    const sig = [c.pos, c.scrollBtns, c.manager, c.vIcons, c.frames, c.frameWidth, (c.colors || []).join(), act && act.id, leaves.map((l) => l.id + '|' + (l.getDisplayText ? l.getDisplayText() : '') + '|' + (l.getIcon ? l.getIcon() : '')).join(';'), [...groups.keys()].map((g) => (g && g.children ? g.children.length : 0)).join()].join('#');
     if (sig === this.dockSig) return;
     this.dockSig = sig;
     this.dockRender(dock, groups, act);
   }
   dockRender(dock, groups, act) {
     const c = this.cfg, ws = this.ws, frames = c.frames !== false && groups.size > 1, fw = Math.max(1, Number(c.frameWidth) || 2);
-    dock.empty ? dock.empty() : (dock.innerHTML = '');
+    dock.empty();
     document.querySelectorAll('.workspace-tabs').forEach((t) => { if (t.dataset.ffmFramed) { t.style.outline = ''; t.style.outlineOffset = ''; delete t.dataset.ffmFramed; } });
     const mk = (parent, cls, text) => { const e = document.createElement('div'); e.className = cls; if (text != null) e.textContent = text; parent.appendChild(e); return e; };
     const actParent = act && act.parent; let gi = 0;
@@ -18238,7 +21065,7 @@ class TabBarManager {
       const btn = (icon, tip, fn) => { const b = mk(foot, 'ffm-dock-btn'); setIcon(b, icon); b.title = tip; b.onclick = fn; return b; };
       btn('plus', _t("New tab"), () => this.newTabIn(par, ls));
       btn('chevron-down', _t("All tabs"), (e) => { const m = new Menu(); ls.forEach((l) => m.addItem((i) => i.setTitle(l.getDisplayText ? l.getDisplayText() : '').setIcon(l.getIcon ? l.getIcon() : 'file').onClick(() => this.openLeaf(l)))); m.showAtMouseEvent(e); });
-      btn('layout-list', _t("Tab manager"), () => this.openManager());
+      if (c.manager !== false) btn('layout-list', _t("Tab manager"), () => this.openManager());
       mk(foot, 'ffm-dock-gap');
       const hold = (b, dir) => {
         const step = () => { list.scrollBy({ top: dir * 120, behavior: 'smooth' }); };
@@ -18247,7 +21074,7 @@ class TabBarManager {
         ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => b.addEventListener(ev, stop));
         b.onclick = null;
       };
-      hold(btn('arrow-up', _t("Scroll up"), null), -1); hold(btn('arrow-down', _t("Scroll down"), null), 1);
+      if (c.scrollBtns !== false) { const bu = btn('arrow-up', _t("Scroll up"), null), bd = btn('arrow-down', _t("Scroll down"), null); bu.classList.add('ffm-dock-scroll'); bd.classList.add('ffm-dock-scroll'); hold(bu, -1); hold(bd, 1); }
       // 內容放不下時，才顯示捲動按鈕
       const fit = () => foot.classList.toggle('is-scroll', list.scrollHeight > list.clientHeight + 2);
       requestAnimationFrame(fit); setTimeout(fit, 200);
@@ -18260,7 +21087,7 @@ class TabBarManager {
   }
   menuBusy() { return Date.now() < (this._menuUntil || 0); }
   openLeaf(leaf) { if (leaf.__dom) { try { leaf.tabHeaderEl.click(); } catch (er) { /* ignore */ } return; } try { this.ws.setActiveLeaf(leaf, { focus: true }); } catch (er) { /* ignore */ } }
-  openManager() { new TabManagerModal(this.p.app, this.p).open(); }
+  openManager() { if (this.cfg.manager === false) return; new TabManagerModal(this.p.app, this.p).open(); }
   // 在指定的分頁群組新增一個空白分頁（不依賴被隱藏的原生按鈕）
   newTabIn(par, ls) {
     const ws = this.ws;
@@ -18310,8 +21137,7 @@ class TabBarManager {
       m.addItem((i) => i.setTitle(_t("Locate in the file manager")).setIcon('crosshair').onClick(() => this.p.revealItem(file)));
       try { ws.trigger('file-menu', m, file, 'tab-header', leaf); } catch (er) { /* ignore */ }
     }
-    m.addSeparator();
-    m.addItem((i) => i.setTitle(_t("Tab manager")).setIcon('layout-list').onClick(() => this.openManager()));
+    if (this.cfg.manager !== false) { m.addSeparator(); m.addItem((i) => i.setTitle(_t("Tab manager")).setIcon('layout-list').onClick(() => this.openManager())); }
     m.showAtMouseEvent(e);
   }
   async splitLeaf(leaf, dir) { try { const nl = this.ws.createLeafBySplit(leaf, dir); await nl.setViewState(leaf.getViewState()); this.ws.setActiveLeaf(nl, { focus: true }); } catch (e) { console.error(e); } }
@@ -18419,18 +21245,172 @@ class TabBarManager {
   }
   /* ---------- 上／下方的原生分頁列：分頁管理與捲動按鈕 ---------- */
   nativeExtras(on) {
-    if (!on) { if (document.querySelector('.ffm-native-extra')) document.querySelectorAll('.ffm-native-extra').forEach((e) => e.remove()); return; }
+    const c = this.cfg;
+    if (!on) { document.querySelectorAll('.ffm-native-extra').forEach((e) => e.remove()); document.querySelectorAll('[data-ffm-extra-sig]').forEach((e) => { delete e.dataset.ffmExtraSig; }); return; }
+    const mode = c.display || 'responsive';
+    const wantScroll = c.scrollBtns !== false && mode !== 'overflow'; // 溢出模式不會有捲動，按鈕用不到
+    const wantMgr = c.manager !== false, wantMore = mode === 'overflow';
+    const sig = [wantScroll, wantMgr, wantMore].join(), expected = (wantScroll ? 2 : 0) + (wantMgr ? 1 : 0) + (wantMore ? 1 : 0);
     document.querySelectorAll('.mod-root .workspace-tab-header-container').forEach((cont) => {
       const inner = cont.querySelector('.workspace-tab-header-container-inner'); if (!inner) return;
-      if (cont.querySelector('.ffm-native-extra')) return; // 已經加過了（避免反覆改動 DOM 造成無限更新）
+      if (!inner.__ffmWheel) { inner.__ffmWheel = true; inner.addEventListener('wheel', (e) => { if (inner.scrollWidth > inner.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) { inner.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false }); }
+      const have = cont.querySelectorAll('.ffm-native-extra').length;
+      if (cont.dataset.ffmExtraSig === sig && have === expected) return; // 已經加過了（避免反覆改動 DOM 造成無限更新）
+      cont.querySelectorAll('.ffm-native-extra').forEach((e) => e.remove());
+      cont.dataset.ffmExtraSig = sig;
       const mkb = (icon, tip, fn) => { const b = document.createElement('div'); b.className = 'clickable-icon ffm-native-extra'; setIcon(b, icon); b.setAttribute('aria-label', tip); b.onclick = fn; return b; };
-      const sc = (d) => inner.scrollBy({ left: d * 180, behavior: 'smooth' });
+      const sc = (d) => inner.scrollBy({ left: d * Math.max(120, Math.round(inner.clientWidth * 0.6)), behavior: 'smooth' });
       const ref = cont.querySelector('.workspace-tab-header-new-tab') || null;
       const host = ref && ref.parentElement ? ref.parentElement : cont;
-      const items = [mkb('chevron-left', _t("Scroll left"), () => sc(-1)), mkb('chevron-right', _t("Scroll right"), () => sc(1)), mkb('layout-list', _t("Tab manager"), () => this.openManager())];
+      const items = [];
+      if (wantScroll) items.push(mkb('chevron-left', _t("Scroll left"), () => sc(-1)), mkb('chevron-right', _t("Scroll right"), () => sc(1)));
+      if (wantMore) {
+        const more = mkb('chevrons-down', _t("More tabs"), (e) => this.tabMoreMenu(cont, e));
+        more.classList.add('ffm-tabmore'); more.style.display = 'none';
+        const n = document.createElement('span'); n.className = 'ffm-tabmore-n'; more.appendChild(n);
+        items.push(more);
+      }
+      if (wantMgr) items.push(mkb('layout-list', _t("Tab manager"), () => this.openManager()));
       items.forEach((it) => host.insertBefore(it, ref));
-      if (!inner.__ffmWheel) { inner.__ffmWheel = true; inner.addEventListener('wheel', (e) => { if (inner.scrollWidth > inner.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) { inner.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false }); }
     });
+  }
+  /* ---------- 分頁顯示：完整顯示／溢出顯示／動態截斷（響應顯示 = Obsidian 原樣，什麼都不改） ----------
+     Obsidian 的分頁寬度不是由內容撐開的，用 CSS 的 max-content 會縮成 0；所以先量出每個標題「完整顯示」需要的寬度，再直接寫在分頁上。 */
+  tabHeads(inner) { return [...inner.children].filter((h) => h.classList && h.classList.contains('workspace-tab-header')); }
+  tabTitleOf(h) { const t = h.querySelector('.workspace-tab-header-inner-title'); return t ? t.textContent : (h.getAttribute('aria-label') || ''); }
+  tabSizesClear(inner, heads) {
+    heads.forEach((h) => { h.classList.remove('ffm-tab-collapsed'); ['flex', 'width', 'min-width', 'max-width'].forEach((k) => h.style.removeProperty(k)); });
+    ['flex', 'width', 'min-width', 'max-width', 'overflow', 'overflow-x', 'overflow-y'].forEach((k) => inner.style.removeProperty(k));
+  }
+  tabDisplay(on) {
+    const b = document.body, c = this.cfg, mode = on ? (c.display || 'responsive') : 'responsive';
+    ['full', 'overflow', 'dynamic'].forEach((m) => b.classList.toggle('ffm-tabmode-' + m, mode === m));
+    const cw = Math.max(60, Number(c.collapsedW) || 110);
+    this.tabWatch(mode !== 'responsive');
+    document.querySelectorAll('.mod-root .workspace-tab-header-container').forEach((cont) => {
+      const inner = cont.querySelector('.workspace-tab-header-container-inner'); if (!inner) return;
+      const heads = this.tabHeads(inner);
+      if (mode === 'responsive') { if (cont.dataset.ffmTd) { this.tabSizesClear(inner, heads); delete cont.dataset.ffmTd; } return; }
+      // 分頁、標題、作用中的分頁、寬度、模式都沒變就不重算（編輯筆記時這個函式會被頻繁呼叫，不能每次都重新量寬度）
+      const id = (h) => h.__ffmId || (h.__ffmId = (this.tdSeq = (this.tdSeq || 0) + 1));
+      const sig = [mode, cw, c.overflowMax || 0, cont.clientWidth, cont.querySelectorAll('.ffm-native-extra').length, this.tdTick || 0, heads.map((h) => id(h) + this.tabTitleOf(h) + (h.classList.contains('is-active') ? '*' : '')).join('|')].join('~');
+      if (cont.dataset.ffmTd === sig) return;
+      cont.dataset.ffmTd = sig;
+      this.tabLayout(cont, inner, heads, mode, cw);
+      if (!this.tdSettling) this.tabSettle();
+    });
+  }
+  // 新分頁剛建立時 Obsidian 的版面還在變動（動畫、標題、關閉鈕），第一次量到的寬度可能不準；而內容沒變時不會自動重量，
+  // 所以排版之後在幾個時間點強制重量一次，以最後穩定的結果為準（重量本身不會再觸發這個流程，不會無限循環）
+  tabSettle() {
+    if (this.tdSettleT) clearTimeout(this.tdSettleT);
+    const steps = [120, 400, 1000]; let i = 0;
+    const run = () => {
+      this.tdSettleT = 0;
+      this.tdSettling = true;
+      try { document.querySelectorAll('.mod-root .workspace-tab-header-container').forEach((c) => { delete c.dataset.ffmTd; }); this.apply(); } finally { this.tdSettling = false; }
+      if (++i < steps.length) this.tdSettleT = setTimeout(run, steps[i] - steps[i - 1]);
+    };
+    this.tdSettleT = setTimeout(run, steps[0]);
+  }
+  // 分頁區單獨能佔的寬度。Obsidian 的分頁列裡有一塊會伸縮的空白區，和分頁區平分剩下的空間，所以不能直接量分頁區；
+  // 先讓那些會伸縮的元素暫時不要伸縮，再量分頁區能拿到多寬
+  tabAvail(cont, inner) {
+    const grow = [...cont.children].filter((k) => k !== inner && parseFloat(getComputedStyle(k).flexGrow) > 0);
+    grow.forEach((k) => k.style.setProperty('flex-grow', '0', 'important'));
+    this.tabStrip(inner, null);
+    const w = inner.clientWidth;
+    grow.forEach((k) => k.style.removeProperty('flex-grow'));
+    return w;
+  }
+  // 設定分頁區：w = 明確寬度（超出的部分在分頁區內捲動／裁切）；null = 吃掉所有剩餘空間（只用來量寬度）。全部用 !important，不被主題蓋掉
+  tabStrip(inner, w, ox) {
+    ['flex', 'width', 'min-width', 'max-width', 'overflow', 'overflow-x', 'overflow-y'].forEach((k) => inner.style.removeProperty(k));
+    const imp = (k, v) => inner.style.setProperty(k, v, 'important');
+    if (w === null) { imp('flex', '1 1 0px'); imp('width', 'auto'); imp('overflow', 'hidden'); } else { imp('flex', '0 0 auto'); imp('width', Math.ceil(w) + 'px'); imp('overflow-x', ox || 'auto'); imp('overflow-y', 'hidden'); }
+    imp('min-width', '0'); imp('max-width', 'none');
+  }
+  tabLayout(cont, inner, heads, mode, cw) {
+    const more = cont.querySelector('.ffm-tabmore'), keepScroll = inner.scrollLeft;
+    this.tabSizesClear(inner, heads); // 回到 Obsidian 原本的排版才量得準
+    if (more) more.style.display = 'none';
+    let pending = false;
+    const nat = heads.map((h) => {
+      const t = h.querySelector('.workspace-tab-header-inner-title'), w = h.getBoundingClientRect().width;
+      // 新分頁剛建立時標題還沒填進去（量到的只有關閉鈕那一小塊）：先給保底寬度，標題出現後會自動重量
+      if (!t || !(t.textContent || '').trim()) { pending = true; return Math.max(Math.ceil(w), 64); }
+      if (w < 30) pending = true; // 分頁還沒排好版（剛建立、動畫中）：這次量到的不可靠
+      return Math.max(48, Math.ceil(w - t.clientWidth + t.scrollWidth) + 2); // 標題被截掉的那一段，加回分頁寬度
+    });
+    if (pending && !this.tdRetry) { this.tdRetry = setTimeout(() => { this.tdRetry = 0; this.schedule(); }, 300); }
+    const act = heads.findIndex((h) => h.classList.contains('is-active'));
+    const widths = nat.map((w, i) => (mode === 'dynamic' && i !== act ? Math.min(w, cw) : w));
+    heads.forEach((h, i) => { const imp = (k, v) => h.style.setProperty(k, v, 'important'); imp('flex', '0 0 auto'); imp('width', widths[i] + 'px'); imp('min-width', '0'); imp('max-width', 'none'); });
+    const gap = parseFloat(getComputedStyle(inner).columnGap) || 0;
+    const total = widths.reduce((s, w) => s + w, 0) + gap * Math.max(0, heads.length - 1);
+    const avail = this.tabAvail(cont, inner);
+    if (avail < 80) { this.tabSizesClear(inner, heads); return; } // 量不出合理的寬度：維持 Obsidian 原樣，不冒險
+    if (mode === 'overflow') { this.tabOverflowFit(cont, inner, heads, widths, more, act, total, gap, avail); return; }
+    this.tabStrip(inner, Math.min(total, avail), 'auto'); // 分頁區用明確的寬度，超出的部分在裡面捲動
+    inner.scrollLeft = keepScroll; // 重新排版會讓捲動位置被瀏覽器歸零，這裡還原
+    this.keepActiveVisible(inner);
+  }
+  // 讓作用中的分頁完整出現在分頁區裡：每次重新排版後都檢查；作用中分頁剛換掉時，等畫面穩定後再檢查幾次（新分頁的標題、動畫、Obsidian 自己的捲動都可能晚一步）
+  keepActiveVisible(inner) {
+    const fit = () => {
+      const a = inner.querySelector('.workspace-tab-header.is-active');
+      if (!a || !a.isConnected || inner.style.overflowX !== 'auto') return;
+      const r = a.getBoundingClientRect(), q = inner.getBoundingClientRect();
+      if (r.left < q.left) inner.scrollLeft += r.left - q.left - 8; else if (r.right > q.right) inner.scrollLeft += r.right - q.right + 8;
+    };
+    const act = inner.querySelector('.workspace-tab-header.is-active');
+    if (!act) return;
+    const changed = inner.__ffmAct !== act;
+    inner.__ffmAct = act;
+    fit();
+    if (changed) { requestAnimationFrame(() => requestAnimationFrame(fit)); setTimeout(fit, 250); }
+  }
+  // 監看分頁標題的變化（新分頁的標題是稍後才填進去的文字，原本的觀察器會忽略純文字變動）
+  tabWatch(on) {
+    this.tdMos = (this.tdMos || []).filter((x) => { if (on && x.el.isConnected) return true; x.mo.disconnect(); delete x.el.__ffmMo; return false; });
+    if (!on) return;
+    document.querySelectorAll('.mod-root .workspace-tab-header-container-inner').forEach((inner) => {
+      if (inner.__ffmMo) return;
+      inner.__ffmMo = true;
+      const mo = new MutationObserver(() => this.schedule());
+      mo.observe(inner, { childList: true, subtree: true, characterData: true });
+      this.tdMos.push({ mo, el: inner });
+    });
+  }
+  // 溢出顯示：盡量鋪滿（放得下的分頁都完整顯示），其餘收進「更多」選單；可以另外限制最多顯示幾個分頁；作用中的分頁一定留在列上
+  tabOverflowFit(cont, inner, heads, widths, more, act, total, gap, avail) {
+    const n = heads.length, max = Math.max(0, Math.floor(Number(this.cfg.overflowMax) || 0));
+    if (n < 2 || (total <= avail + 1 && !(max > 0 && n > max))) { this.tabStrip(inner, total, 'hidden'); return; }
+    if (more) more.style.display = '';
+    avail = this.tabAvail(cont, inner); // 顯示「更多」按鈕後，可用的寬度會變小，所以要重新量
+    const a = Math.max(0, act), keep = new Set([a]); let used = widths[a];
+    for (let i = 0; i < n; i++) {
+      if (keep.has(i)) continue;
+      if (max > 0 && keep.size >= max) break;
+      if (used + gap + widths[i] > avail) break;
+      keep.add(i); used += gap + widths[i];
+    }
+    let hidden = 0;
+    heads.forEach((h, i) => { const hide = !keep.has(i); h.classList.toggle('ffm-tab-collapsed', hide); if (hide) hidden++; });
+    this.tabStrip(inner, used, 'hidden');
+    if (more) { const c = more.querySelector('.ffm-tabmore-n'); if (c) c.textContent = hidden ? String(hidden) : ''; more.style.display = hidden ? '' : 'none'; }
+  }
+  tabMoreMenu(cont, e) {
+    const inner = cont.querySelector('.workspace-tab-header-container-inner'); if (!inner) return;
+    const hs = [...inner.querySelectorAll('.workspace-tab-header.ffm-tab-collapsed')];
+    const byHeader = new Map(this.leaves().map((l) => [l.tabHeaderEl, l]));
+    const m = new Menu();
+    hs.forEach((h) => {
+      const l = byHeader.get(h);
+      const title = (l && l.getDisplayText ? l.getDisplayText() : '') || h.getAttribute('aria-label') || (h.querySelector('.workspace-tab-header-inner-title') || {}).textContent || '';
+      m.addItem((i) => i.setTitle(title).setIcon(l && l.getIcon ? l.getIcon() : 'file').onClick(() => { if (l) this.openLeaf(l); else { try { h.click(); } catch (er) { /* ignore */ } } this.schedule(); }));
+    });
+    m.showAtMouseEvent(e);
   }
 }
 
@@ -18564,7 +21544,7 @@ class TrashModal extends Modal {
       rules.push(neg ? (o) => !f(o) : f);
     });
     let list = this.items.filter((o) => rules.every((r) => r(o)));
-    const cmp = { new: (a, b) => b.mtime - a.mtime, old: (a, b) => a.mtime - b.mtime, name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }), size: (a, b) => b.size - a.size }[this.sort];
+    const cmp = { new: (a, b) => b.mtime - a.mtime, old: (a, b) => a.mtime - b.mtime, name: (a, b) => collate(a.name, b.name, { numeric: true }), size: (a, b) => b.size - a.size }[this.sort];
     return list.sort(cmp);
   }
   paint() {
@@ -19055,7 +22035,7 @@ class DupFinderModal extends Modal {
     files.forEach((f, i) => { const r = find(i); (comp.get(r) || comp.set(r, []).get(r)).push(f); });
     this.groups = [...comp.entries()].filter(([, l]) => l.length > 1).map(([r, l], n) => {
       const inf = info.get(r) || { kind: 'name' };
-      return { id: n, kind: inf.kind, note: inf.note || '', files: l.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true })), marks: new Set() };
+      return { id: n, kind: inf.kind, note: inf.note || '', files: l.sort((a, b) => collate(a.path, b.path, { numeric: true })), marks: new Set() };
     });
     this.orig = this.scope[0] || '';
     this.applyRule(this.rule, this.orig, true);
@@ -19087,7 +22067,7 @@ class DupFinderModal extends Modal {
     const inOrig = (x) => !!this.orig && (x.path === this.orig || x.path.startsWith(this.orig + '/'));
     let l = this.groups.filter((g) => (f.kind === 'all' || g.kind === f.kind) && (!q || g.files.some((x) => x.path.toLowerCase().includes(q))) && (!f.onlyOrig || (g.files.some(inOrig) && g.files.some((x) => !inOrig(x)))));
     const waste = (g) => g.files.reduce((s, x) => s + x.stat.size, 0) - Math.max(...g.files.map((x) => x.stat.size));
-    const cmp = { size: (a, b) => waste(b) - waste(a), count: (a, b) => b.files.length - a.files.length, name: (a, b) => a.files[0].name.localeCompare(b.files[0].name, undefined, { numeric: true }) }[f.sort];
+    const cmp = { size: (a, b) => waste(b) - waste(a), count: (a, b) => b.files.length - a.files.length, name: (a, b) => collate(a.files[0].name, b.files[0].name, { numeric: true }) }[f.sort];
     return l.sort(cmp);
   }
   markedFiles() { const out = []; this.groups.forEach((g) => g.files.forEach((x) => { if (g.marks.has(x.path)) out.push(x); })); return out; }
@@ -19174,17 +22154,15 @@ class DupFinderModal extends Modal {
     const run = async (dest) => {
       let ok = 0, fail = 0;
       if (dest !== null && dest !== '' && !app.vault.getAbstractFileByPath(dest)) { try { await app.vault.createFolder(dest); } catch (e) { /* ignore */ } }
-      for (const f of marked) {
-        try {
-          if (kind === 'delete') await app.fileManager.trashFile(f);
-          else {
-            const dot = f.name.lastIndexOf('.'), stem = dot > 0 ? f.name.slice(0, dot) : f.name, ext = dot > 0 ? f.name.slice(dot) : '';
-            let to = joinPath(dest, f.name), n = 1; while (app.vault.getAbstractFileByPath(to)) to = joinPath(dest, `${stem} (${n++})${ext}`);
-            await app.fileManager.renameFile(f, to);
-          }
-          ok++;
-        } catch (e) { fail++; console.error(e); }
-      }
+      const br = await runBatch(p, kind === 'delete' ? _t("Deleting") : _t("Moving"), marked, async (f) => {
+        if (kind === 'delete') await app.fileManager.trashFile(f);
+        else {
+          const dot = f.name.lastIndexOf('.'), stem = dot > 0 ? f.name.slice(0, dot) : f.name, ext = dot > 0 ? f.name.slice(dot) : '';
+          let to = joinPath(dest, f.name), n = 1; while (app.vault.getAbstractFileByPath(to)) to = joinPath(dest, `${stem} (${n++})${ext}`);
+          await app.fileManager.renameFile(f, to);
+        }
+      }, { label: (f) => f.name });
+      ok = br.ok; fail = br.fail;
       const gone = new Set(marked.map((x) => x.path));
       this.groups.forEach((g) => { g.files = g.files.filter((x) => !gone.has(x.path) && app.vault.getAbstractFileByPath(x.path)); g.marks = new Set(); });
       this.groups = this.groups.filter((g) => g.files.length > 1);
@@ -19435,6 +22413,7 @@ class FFMSettingTab extends PluginSettingTab {
     sub(_t("File info"));
     toggle(_t("Files: show extension"), '', () => s.show.extension, (v) => (s.show.extension = v));
     toggle(_t("Files: show created time"), '', () => s.show.ctime, (v) => (s.show.ctime = v));
+    toggle(_t("Files: show modified time"), '', () => s.show.mtime, (v) => (s.show.mtime = v));
     toggle(_t("Files: show size"), '', () => s.show.size, (v) => (s.show.size = v));
     new GSetting(el).setName(_t("File info position")).setDesc(_t("Where the extension, created time, size and folder counts are placed"))
       .addDropdown((d) => {
@@ -19472,12 +22451,16 @@ class FFMSettingTab extends PluginSettingTab {
 
 
     sub(_t("Element appearance"));
-    new GSetting(el).setName(_t("Info style")).setDesc(_t("Default: plain text (as now). Boxed: every extension / time / size / count / YAML item sits in a rounded box tinted with its color"))
+    new GSetting(el).setName(_t("Info style")).setDesc(_t("The default for every item below: plain text (as now), or a rounded box tinted with the item's color. Each item below can override it with its own style"))
       .addDropdown((d) => { d.addOption('default', _t("Default")); d.addOption('box', _t("Boxed")); d.setValue(s.metaStyle || 'default'); d.onChange(async (v) => { s.metaStyle = v; await save(); }); });
     const PO = (k) => (s.part[k] || (s.part[k] = {}));
-    [['file', "File name", 'name'], ['folder', "Folder name", 'name'], ['ext', "Extension", 'chip'], ['info', "File info (created time, size)", 'chip'], ['count', "Counts (folder statistics)", 'chip'], ['yaml', "YAML info", 'chip']].forEach(([k, label, kind]) => {
+    [['file', "File name", 'name'], ['folder', "Folder name", 'name'], ['ext', "Extension", 'chip'], ['ctime', "Created time", 'chip'], ['mtime', "Modified time", 'chip'], ['size', "Size", 'chip'], ['count', "Counts (folder statistics)", 'chip'], ['yaml', "YAML info", 'chip']].forEach(([k, label, kind]) => {
       colorWidget(new GSetting(el).setName(_t("{0}: color", _t(label))).setDesc(_t("Leave empty for the default color. Accepts color names, RGB or HEX")), { def: kind === 'name' ? 'var(--nav-item-color)' : 'var(--text-faint)', placeholder: _t("Default color"), aliasMap: p.aliasMap, app: p.app, get: () => PO(k).color || '', set: (v) => { PO(k).color = v.trim(); save(); }, dual: { get: () => PO(k).colorDark || '', set: (v) => { PO(k).colorDark = v.trim(); save(); } } })
         .addExtraButton((b) => b.setIcon('rotate-ccw').setTooltip(_t("Reset")).onClick(async () => { PO(k).color = ''; PO(k).colorDark = ''; await save(); this.display(); }));
+      if (kind === 'chip') new GSetting(el).setName(_t("{0}: style", _t(label))).addDropdown((d) => {
+        [['', "Follow the default above"], ['default', "Plain text"], ['box', "Boxed"]].forEach(([v, l]) => d.addOption(v, _t(l)));
+        d.setValue(PO(k).style || ''); d.onChange(async (v) => { PO(k).style = v; await save(); });
+      });
       const st = new GSetting(el).setName(_t("{0}: position and overflow", _t(label)));
       if (kind === 'chip') st.addDropdown((d) => {
         [['', "Default (follow \"File info position\")"], ['after', "After the name"], ['below', "Below the name"], ['right', "Right edge of the row"]].forEach(([v, l]) => d.addOption(v, _t(l)));
@@ -19659,6 +22642,15 @@ class FFMSettingTab extends PluginSettingTab {
       s.icons = clone(DEFAULT_SETTINGS.icons); s.typeIcons = {}; s.typeIconOff = {}; s.typeExts = {}; FILE_TYPE_GROUPS.forEach(([k]) => { delete s['tiColor_' + k]; delete s['tiColor_' + k + 'Dark']; }); ['collapsed', 'expanded', 'folder', 'folderOpen', 'file'].forEach((k) => { delete s['iconColor_' + k]; delete s['iconColor_' + k + 'Dark']; }); await save(); this.display();
     }));
 
+    sub(_t("Activity log colors"));
+    new GSetting(el).setName(_t("Colors of the log actions")).setDesc(_t("Change the color of each action in the activity log (filter buttons and the list). Use the reset button to go back to the default"));
+    const LOGC = { create: '#43a047', modify: '#1e88e5', move: '#fb8c00', rename: '#8e24aa', delete: '#e53935', copy: '#5c6bc0', export: '#26a69a', backup: '#00acc1', error: '#ffb300', 'auto-full': '#d81b60', 'auto-semi': '#6d4c41' };
+    Object.keys(LOGC).forEach((k) => {
+      const row = new GSetting(el).setName('  ' + logLabel(k));
+      row.addColorPicker((cp) => cp.setValue((s.logColors || {})[k] || LOGC[k]).onChange(async (v) => { (s.logColors || (s.logColors = {}))[k] = v; p.applyLogColors(); await p.saveSettings(); }));
+      row.addExtraButton((b) => b.setIcon('rotate-ccw').setTooltip(_t("Reset")).onClick(async () => { if (s.logColors) delete s.logColors[k]; p.applyLogColors(); await p.saveSettings(); this.display(); }));
+    });
+
     heading(_t("Hotkeys"));
     new GSetting(el).setName(_t("View-mode hotkeys")).setDesc(_t("All empty by default. You can assign hotkeys to the four commands \"Show file manager only\", \"Show focus zone only\", \"Show both\" and \"Cycle view\"."))
       .addButton((b) => b.setButtonText(_t("Open hotkey settings")).onClick(() => {
@@ -19738,14 +22730,6 @@ class FFMSettingTab extends PluginSettingTab {
       if (j < 0 || j >= sibs.length) return;
       [sibs[k], sibs[j]] = [sibs[j], sibs[k]];
       setSiblingOrder(pid, sibs); await commit();
-    };
-    const jumpSep = (id, dir) => async () => {
-      const pid = parentOf(id), sibs = siblings(pid), at = sibs.indexOf(id), arr = sibs.filter((x) => x !== id);
-      let ins;
-      if (dir < 0) { let k = at - 1; if (k >= 0 && arr[k].startsWith('sep:')) k--; while (k >= 0 && !arr[k].startsWith('sep:')) k--; ins = k + 1; }
-      else { let k = at; while (k < arr.length && !arr[k].startsWith('sep:')) k++; ins = k < arr.length ? k + 1 : arr.length; }
-      arr.splice(ins, 0, id);
-      setSiblingOrder(pid, arr); await commit();
     };
     const posOf = (b) => { const r = b && b.extraSettingsEl && b.extraSettingsEl.getBoundingClientRect ? b.extraSettingsEl.getBoundingClientRect() : { left: 0, bottom: 0 }; return { x: r.left, y: r.bottom }; };
     const moveInto = (id) => (b) => {
@@ -19891,6 +22875,20 @@ class FFMSettingTab extends PluginSettingTab {
     heading(_t("Tab bar"));
     new GSetting(el).setName(_t("Show the tab bar")).setDesc(_t("Hides the tab headers of the notes area. Switch tabs with the quick switcher, hotkeys or the tab list"))
       .addToggle((t2) => t2.setValue(tc.show !== false).onChange(async (v) => { tc.show = v; await tbSave(); }));
+    toggle(_t("Show the scroll buttons"), _t("The left / right scroll buttons beside the tab bar (on by default). In the side tab bar they are the up / down buttons. Not used by the Overflow display"), () => tc.scrollBtns !== false, (v) => { tc.scrollBtns = v; });
+    toggle(_t("Enable the tab manager"), _t("Shows the tab manager button, and the entry in the right-click menu of a tab (on by default)"), () => tc.manager !== false, (v) => { tc.manager = v; });
+    if (tc.pos !== 'left' && tc.pos !== 'right') {
+      new GSetting(el).setName(_t("Tab display")).setDesc(_t("How the tabs share the width of the tab bar (top / bottom tab bar only)"))
+        .addDropdown((d) => {
+          [['responsive', "Responsive (Obsidian default)"], ['full', "Full titles (scroll with the mouse or the scroll buttons)"], ['overflow', "Overflow (show what fits, the rest go into a \"more\" menu)"], ['dynamic', "Dynamic truncation (only the active tab shows its full title)"]].forEach(([v, l]) => d.addOption(v, _t(l)));
+          d.setValue(tc.display || 'responsive');
+          d.onChange(async (v) => { tc.display = v; await tbSave(); this.display(); });
+        });
+      if (tc.display === 'dynamic') new GSetting(el).setName(_t("Truncated tab width")).setDesc(_t("Width of the tabs that are not active (px)"))
+        .addSlider((sl) => sl.setLimits(60, 260, 10).setValue(Number(tc.collapsedW) || 110).setDynamicTooltip().onChange(async (v) => { tc.collapsedW = v; await tbSave(); }));
+      if (tc.display === 'overflow') new GSetting(el).setName(_t("Maximum tabs shown")).setDesc(_t("0 = fill the bar: show as many tabs as fit. Any other number: show at most that many tabs (the active tab is always one of them) and put the rest into the \"more\" menu"))
+        .addSlider((sl) => sl.setLimits(0, 30, 1).setValue(Number(tc.overflowMax) || 0).setDynamicTooltip().onChange(async (v) => { tc.overflowMax = v; await tbSave(); }));
+    }
     toggle(_t("Show the path under the tab bar"), _t("The folder path in front of the note title, under the tab bar (on by default)"), () => tc.showPath !== false, (v) => { tc.showPath = v; if (p.tabBar) p.tabBar.refresh(); });
     toggle(_t("Auto-hide the bar under the tab bar (show on hover)"), _t("The bar under the tab bar (back / forward buttons, title and path) hides itself and slides in when the pointer touches the top edge of the note"), () => tc.pathHover === true, (v) => { tc.pathHover = v; if (p.tabBar) p.tabBar.refresh(); });
     new GSetting(el).setName(_t("Reveal style of the bar under the tab bar")).setDesc(_t("Float over the content: the bar slides over the note without moving anything. Push the content down: the bar returns to its normal place and pushes the note down")).addDropdown((d) => { d.addOption('overlay', _t("Float over the content")); d.addOption('push', _t("Push the content down")); d.setValue(tc.pathMode === 'push' ? 'push' : 'overlay'); d.onChange(async (v) => { tc.pathMode = v; await tbSave(); if (p.tabBar) p.tabBar.refresh(); }); });
@@ -19965,11 +22963,6 @@ class FFMSettingTab extends PluginSettingTab {
     noMatch.style.display = 'none';
     const toc = searchWrap.createDiv({ cls: 'ffm-settings-toc' });
     toc.style.display = 'none';
-    const rawTextOf = (c) => {
-      const info = c.querySelector ? c.querySelector('.setting-item-info') : null;
-      const x = info || c;
-      return String(x.textContent !== undefined ? x.textContent : x.text || '').trim();
-    };
     // 輸入 # 時列出所有功能區塊，點擊即可跳轉
     const renderToc = (q) => {
       toc.empty();
@@ -20051,7 +23044,7 @@ class FFMSettingTab extends PluginSettingTab {
       { p: ["Update a last-modified property"], c: ["Last-modified property name", "Last-modified time format"] },
       { p: ["Accept files dragged in from outside"], c: ["When external files are dropped"] },
       { p: ["Folders: show file count", "Folders: show subfolder count"], c: ["Counts include all sublevels (recursive)", "Extensions counted as files"] },
-      { p: ["Files: show extension", "Files: show created time", "Files: show size"], c: ["File info position"] },
+      { p: ["Files: show extension", "Files: show created time", "Files: show modified time", "Files: show size"], c: ["File info position"] },
       { p: ["Show full folder names", "Show full file names"], c: ["Wrap full names to the sidebar width"] },
       { p: ["Show YAML properties beside notes"], c: ["YAML property names", "Show the property name before the value", "Only these paths", "Exclude these paths"] },
       { p: ["Show open icon"], c: ["Open icons follow the sidebar"] },
@@ -20250,9 +23243,8 @@ function docsShellHtml(title) {
 <div class="nav-left" id="nav-left"><button class="nb ffm-side-btn" id="ffm-side-btn" type="button">${I.menu}</button><span class="nav-title" id="nav-title">${escHtml(title)}</span></div>
 <div class="nav-right" id="nav-right">
 <div class="nav-search" id="nav-search"><button class="nb nav-sbtn" id="b-sq" type="button">${I.search}</button><input id="g-q" type="search" autocomplete="off"><span class="g-nav" id="g-nav"><button class="tq-b" id="g-up" type="button"></button><button class="tq-b" id="g-dn" type="button"></button></span><div class="g-res" id="g-res"></div></div>
-<select class="nsel" id="sel-clang"></select>
+<label class="nlab" id="wrap-clang"><span id="lab-clang"></span><select class="nsel" id="sel-clang"></select></label>
 <div class="seg" id="seg-theme"><button type="button" data-th="auto">${I.auto}</button><button type="button" data-th="dark">${I.moon}</button><button type="button" data-th="light">${I.sun}</button></div>
-<select class="nsel" id="sel-ui"></select>
 <div class="nav-set"><button class="nb" id="b-set" type="button">${I.gear}</button><div class="menu" id="set-menu"></div></div>
 </div>
 </header>
@@ -20451,6 +23443,15 @@ mark.ffm-hit.cur{background:rgba(255,140,0,.7);box-shadow:0 0 0 2px rgba(255,140
 .g-item .g-main{min-width:0;flex:1 1 auto}
 .g-item.sel{box-shadow:inset 2px 0 0 var(--accent)}
 .menu .m-r input{accent-color:var(--accent)}
+.menu{max-height:min(80vh,560px);overflow-y:auto;min-width:260px}
+.m-h2{font-weight:600;padding-top:2px}.m-row{cursor:default;justify-content:space-between}.m-row:hover{background:none}.m-lab{flex:none}
+.m-sel{max-width:150px;height:30px;font:inherit;font-size:13px;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:6px}
+.m-fb{height:28px;min-width:28px;padding:0 8px;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:6px;cursor:pointer}.m-fb:hover{border-color:var(--accent);color:var(--accent)}
+.m-fz svg{width:16px;height:16px;display:block;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.m-fz{padding:0 6px}
+.m-fv{min-width:42px;text-align:center;font-size:13px}.m-range{display:block;width:calc(100% - 16px);margin:2px 8px 4px;accent-color:var(--accent)}
+.nlab{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);white-space:nowrap}
+.ffm-export{font-size:calc(1rem * var(--fs,1))}
+@media (max-width:760px){.nlab>span{display:none}}
 @media (prefers-reduced-motion:reduce){.ffm-nav button,.ffm-side button,.ffm-nav select{transition:none}}
 `;
 const DOCS_JS = String.raw`(function () {
@@ -20487,6 +23488,8 @@ const DOCS_JS = String.raw`(function () {
   if (ICS.indexOf(st.icon) < 0) st.icon = 'arrow';
   st.fx = sget('fx', 'auto'); st.hl = sget('hl', true);
   var slowFx = sget('slowfx', false);
+  st.fs = Number(sget('fs', 1)) || 1;
+  function applyFs() { B.style.setProperty('--fs', String(st.fs)); }
   function T(k) { var d = UIL[st.ui] || {}; if (d[k] !== undefined) return d[k]; return (UIL.en && UIL.en[k]) || ''; }
 
   /* ---------- 內容語言 ---------- */
@@ -20668,7 +23671,7 @@ const DOCS_JS = String.raw`(function () {
   var UI_NAMES = [['zh-TW', '\u7E41\u9AD4\u4E2D\u6587'], ['zh-CN', '\u7B80\u4F53\u4E2D\u6587'], ['en', 'English'], ['ja', '\u65E5\u672C\u8A9E']];
   function applyLabels() {
     H.lang = st.ui;
-    var tips = { 'g-up': 'prev', 'g-dn': 'next', 'toc-prev': 'prev', 'toc-next': 'next', 'toc-hl': 'hl', 'b-sq': 'searchAll', 'b-num': 'numbers', 'b-tree': 'treeStyle', 'b-icon': 'icon', 'ffm-side-btn': 'sidebar', 'g-q': 'searchAll', 'sel-clang': 'clang', 'sel-ui': 'uiLang', 'b-set': 'settings' };
+    var tips = { 'g-up': 'prev', 'g-dn': 'next', 'toc-prev': 'prev', 'toc-next': 'next', 'toc-hl': 'hl', 'b-sq': 'searchAll', 'b-num': 'numbers', 'b-tree': 'treeStyle', 'b-icon': 'icon', 'ffm-side-btn': 'sidebar', 'g-q': 'searchAll', 'sel-clang': 'clang', 'b-set': 'settings' };
     Object.keys(tips).forEach(function (id) { var e = $(id); if (e) e.setAttribute('data-tip', T(tips[id])); });
     [].forEach.call(D.querySelectorAll('#seg-theme button'), function (b) { b.setAttribute('data-tip', T('theme') + ': ' + T('theme_' + b.getAttribute('data-th'))); });
     $('g-q').placeholder = T('searchAll'); $('toc-q').placeholder = T('search'); $('toc-none').textContent = T('none');
@@ -20676,24 +23679,42 @@ const DOCS_JS = String.raw`(function () {
     cs.innerHTML = '';
     if (C.hasDefault) { var o0 = mk('option', '', T('original')); o0.value = 'default'; cs.appendChild(o0); }
     LANGS.forEach(function (l) { var o1 = mk('option', '', l.name); o1.value = l.code; cs.appendChild(o1); });
-    cs.value = cv; cs.style.display = (cs.options.length > 0 && D.querySelector('.ffm-note[data-langs]')) ? '' : 'none';
-    var us = $('sel-ui'); us.innerHTML = '';
-    UI_NAMES.forEach(function (u) { var o2 = mk('option', '', u[1]); o2.value = u[0]; us.appendChild(o2); });
-    us.value = st.ui;
-    buildMenu(); refreshExp();
+    cs.value = cv; $('lab-clang').textContent = T('clang'); $('wrap-clang').style.display = (cs.options.length > 0 && D.querySelector('.ffm-note[data-langs]')) ? '' : 'none';
+    buildMenu(); applyFs(); refreshExp();
   }
 
   /* ---------- 設定選單與側邊欄按鈕位置 ---------- */
   var menu = $('set-menu'), sbBtn = $('ffm-side-btn');
   function buildMenu() {
     menu.innerHTML = '';
-    menu.appendChild(mk('div', 'm-h', T('sidePos')));
+    menu.appendChild(mk('div', 'm-h', T('secInterface')));
+    var ur = mk('div', 'm-r m-row'); ur.appendChild(mk('span', 'm-lab', T('uiLang')));
+    var us = D.createElement('select'); us.className = 'm-sel';
+    UI_NAMES.forEach(function (u) { var o2 = mk('option', '', u[1]); o2.value = u[0]; us.appendChild(o2); });
+    us.value = st.ui; us.onchange = function () { st.ui = this.value; sset('ui', st.ui); applyLabels(); };
+    ur.appendChild(us); menu.appendChild(ur);
+    menu.appendChild(mk('div', 'm-sep'));
+    menu.appendChild(mk('div', 'm-h', T('secReading')));
+    var fr = mk('div', 'm-r m-row'); fr.appendChild(mk('span', 'm-lab', T('fontSize')));
+    var fm = mk('button', 'm-fb', '\u2212'), fp = mk('button', 'm-fb', '+'), fv = mk('span', 'm-fv', Math.round(st.fs * 100) + '%'), fz = mk('button', 'm-fb m-fz', ''); fz.innerHTML = '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>'; fz.setAttribute('title', T('fontReset')); fz.setAttribute('aria-label', T('fontReset'));
+    fm.type = fp.type = fz.type = 'button';
+    function setFs(v) { st.fs = Math.min(2, Math.max(0.7, Math.round(v * 100) / 100)); sset('fs', st.fs); fv.textContent = Math.round(st.fs * 100) + '%'; applyFs(); }
+    fm.onclick = function (e) { e.stopPropagation(); setFs(st.fs - 0.1); };
+    fp.onclick = function (e) { e.stopPropagation(); setFs(st.fs + 0.1); };
+    fz.onclick = function (e) { e.stopPropagation(); setFs(1); };
+    fr.appendChild(fm); fr.appendChild(fv); fr.appendChild(fp); fr.appendChild(fz); menu.appendChild(fr);
+    var fx = D.createElement('input'); fx.type = 'range'; fx.min = '70'; fx.max = '200'; fx.step = '5'; fx.className = 'm-range'; fx.value = String(Math.round(st.fs * 100));
+    fx.oninput = function () { setFs(Number(fx.value) / 100); };
+    fm.addEventListener('click', function () { fx.value = String(Math.round(st.fs * 100)); }); fp.addEventListener('click', function () { fx.value = String(Math.round(st.fs * 100)); }); fz.addEventListener('click', function () { fx.value = '100'; });
+    menu.appendChild(fx);
+    menu.appendChild(mk('div', 'm-sep'));
+    menu.appendChild(mk('div', 'm-h', T('secSidebar')));
+    menu.appendChild(mk('div', 'm-h m-h2', T('sidePos')));
     [['nav-left', 'posNavL'], ['nav-right', 'posNavR'], ['left-mid', 'posLMid'], ['right-mid', 'posRMid'], ['bottom-left', 'posBL'], ['bottom-right', 'posBR'], ['free', 'posFree']].forEach(function (p) {
       var lab = mk('label', 'm-r'), inp = D.createElement('input'); inp.type = 'radio'; inp.name = 'sbpos'; inp.value = p[0]; inp.checked = st.sbPos === p[0];
       inp.onchange = function () { st.sbPos = p[0]; sset('sbpos', p[0]); applySbPos(); };
       lab.appendChild(inp); lab.appendChild(mk('span', '', T(p[1]))); menu.appendChild(lab);
     });
-    menu.appendChild(mk('div', 'm-sep'));
     var l2 = mk('label', 'm-r'), cb = D.createElement('input'); cb.type = 'checkbox'; cb.checked = !!st.autoClose;
     cb.onchange = function () { st.autoClose = cb.checked; sset('autoclose', st.autoClose); };
     l2.appendChild(cb); l2.appendChild(mk('span', '', T('autoClose'))); menu.appendChild(l2);
@@ -20755,7 +23776,6 @@ const DOCS_JS = String.raw`(function () {
   $('b-icon').onclick = function () { st.icon = ICS[(ICS.indexOf(st.icon) + 1) % ICS.length]; sset('icon', st.icon); applyView(); };
   $('b-exp').onclick = function () { setAll(!allOpen()); refreshExp(); };
   [].forEach.call(D.querySelectorAll('#seg-theme button'), function (b) { b.onclick = function (e) { setTheme(b.getAttribute('data-th'), e); }; });
-  $('sel-ui').onchange = function () { st.ui = this.value; sset('ui', st.ui); applyLabels(); };
   $('sel-clang').onchange = function () {
     st.clang = this.value; sset('clang', st.clang); applyClangBlocks();
     var curSec = null; secs.forEach(function (s) { if (s.classList.contains('is-current')) curSec = s.id; });
@@ -21146,7 +24166,7 @@ Object.assign(FocusFileManagerPlugin.prototype, {
     }
     // 2. 設定裡的外部路徑（本機資料夾或 WebDAV 伺服器）
     const decoded = dec(raw).replace(/\\/g, '/');
-    for (const en of this.extList()) {
+    for (const en of this.extAll()) {
       const root = String(en.path || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
       const low = decoded.toLowerCase(), rl = root.toLowerCase();
       const probe = /^file:\/\//i.test(low) ? decoded.replace(/^file:\/\/\/?/i, '').replace(/^\/(?=[A-Za-z]:)/, '') : decoded;
@@ -21367,7 +24387,7 @@ Object.assign(FocusFileManagerPlugin.prototype, {
     const KEYS = { search: 'Search contents…', none: 'No matching headings', expandAll: 'Expand all', collapseAll: 'Collapse all',
       numbers: 'Show / hide heading numbers', tree: 'Show / hide tree lines', icon: 'Change icon style', theme: 'Theme',
       theme_auto: 'Follow system', theme_light: 'Light', theme_dark: 'Dark', sidebar: 'Show / hide the sidebar', searchAll: 'Search all notes…',
-      clang: 'Content language', uiLang: 'Interface language', settings: 'Settings', original: 'Original language', noResults: 'No matching content',
+      clang: 'Content language', uiLang: 'Interface language', fontSize: 'Font size', fontReset: 'Reset', secInterface: 'Interface', secReading: 'Reading', secSidebar: 'Sidebar', settings: 'Settings', original: 'Original language', noResults: 'No matching content',
       missingFile: 'This file is not part of this export: {0}', sidePos: 'Sidebar button position', posNavL: 'Navigation bar, left', posNavR: 'Navigation bar, right',
       posLMid: 'Left edge, middle', posRMid: 'Right edge, middle', posBL: 'Bottom left corner', posBR: 'Bottom right corner', posFree: 'Free (drag it)',
       autoClose: 'Close the sidebar when tapping the content',
@@ -21395,7 +24415,7 @@ Object.assign(FocusFileManagerPlugin.prototype, {
       ctx = combined ? { mode: 'single', targets, curDir: o.curDir || '' } : { mode: 'each', targets, curDir: '' };
     }
     ctx.prefixFor = (path) => { const t = ctx.targets.get(path) || {}; return ctx.mode === 'single' ? 'note-' + (t.idx || 0) + (t.vid || '') : 'doc'; };
-    for (const g of groups) for (const m of g.members) m.html = await this.renderNoteHtml(m.f, o, ctx);
+    for (const g of groups) for (const m of g.members) { if (o.prog) await o.prog.next(m.f.basename); m.html = await this.renderNoteHtml(m.f, o, ctx); }
     const multi = groups.length > 1 || groups[0].members.length > 1;
     let inner, title, anyFolder = false;
     if (!multi) {
@@ -21408,13 +24428,15 @@ Object.assign(FocusFileManagerPlugin.prototype, {
       // 資料夾層級：筆記內的標題整體往下移 n 級（實際層級記在 data-lv，目錄依它建立）
       const shiftHeadings = (html, n) => {
         if (!n) return html;
-        const tmp = document.createElement('div'); tmp.innerHTML = html;
-        tmp.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach((h) => {
-          const lv = Number(h.tagName.charAt(1)) + n, nh = document.createElement('h' + Math.min(6, lv));
-          [...h.attributes].forEach((a) => nh.setAttribute(a.name, a.value));
-          nh.setAttribute('data-lv', String(lv)); nh.innerHTML = h.innerHTML; h.replaceWith(nh);
-        });
-        return tmp.innerHTML;
+              const doc = new DOMParser().parseFromString('<div id="ffm-shift">' + html + '</div>', 'text/html'), tmp = doc.getElementById('ffm-shift');
+      tmp.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach((h) => {
+        const lv = Number(h.tagName.charAt(1)) + n, nh = doc.createElement('h' + Math.min(6, lv));
+        [...h.attributes].forEach((a) => nh.setAttribute(a.name, a.value));
+        nh.setAttribute('data-lv', String(lv));
+        while (h.firstChild) nh.appendChild(h.firstChild); // 把內容整個搬過去（不用 innerHTML 賦值）
+        h.replaceWith(nh);
+      });
+      return tmp.innerHTML;
       };
       let prev = [];
       const navItems = [];
@@ -21556,7 +24578,43 @@ Object.assign(FocusFileManagerPlugin.prototype, {
       this.registerInterval(this._autoTimer);
     };
     if (delay) this._autoStartT = setTimeout(begin, delay); else begin();
-    if (!this._launched) { this._launched = true; this._autoLaunchT = setTimeout(() => { this.autoTick('launch', false); this.backupTick('launch', false); }, 3000 + delay); } // 開啟 Obsidian 時執行一次
+    if (!this._launched) { this._launched = true; this.afterIndexed(() => { this.autoTick('launch', false); this.backupTick('launch', false); }, delay); } // 開啟 Obsidian 時執行一次（等 Obsidian 建好索引、介面閒下來之後才開始，避免拖慢啟動）
+  },
+  recordRuleStat(id, files) {
+    if (!id || !(files > 0)) return;
+    const s = this.settings, m = s.ruleStats || (s.ruleStats = {}), st = m[id] || (m[id] = { runs: 0, files: 0, last: 0 });
+    st.runs++; st.files += files; st.last = Date.now(); this.saveSoon();
+  },
+  // 複製筆記後，把相對路徑的附件連結改成在新位置仍然有效
+  async fixCopiedLinks(orig, copy) {
+    try {
+      const refs = this.autoAttachList(orig).refs || [];
+      if (!refs.length) return;
+      await this.app.vault.process(copy, (txt) => {
+        refs.forEach((r) => {
+          if (!r.target || !r.original) return;
+          const rel = relLinkPath(copy.path, r.target);
+          const md = /\]\(/.test(r.original);
+          if (md) {
+            const raw = [r.link, encodeURI(r.link)].find((x) => r.original.includes(x));
+            if (raw) txt = txt.split(r.original).join(r.original.replace(raw, encodeURI(rel)));
+          } else if (/\//.test(r.link)) {
+            txt = txt.split(r.original).join(r.original.replace(r.link, rel));
+          }
+        });
+        return txt;
+      });
+    } catch (e) { console.error(e); }
+  },
+  // 等 Obsidian 的索引建好（已解析的筆記數追上筆記總數）再執行；最多等 40 秒
+  afterIndexed(cb, extra) {
+    const mc = this.app.metadataCache, v = this.app.vault, t0 = Date.now();
+    const ready = () => Object.keys(mc.resolvedLinks || {}).length >= v.getMarkdownFiles().length;
+    const poll = () => {
+      if (ready() || Date.now() - t0 > 40000) { this._autoLaunchT = setTimeout(() => { if (typeof requestIdleCallback === 'function') requestIdleCallback(() => cb(), { timeout: 5000 }); else cb(); }, 2000 + (extra || 0)); return; }
+      this._autoLaunchT = setTimeout(poll, 1000);
+    };
+    this._autoLaunchT = setTimeout(poll, 3000);
   },
   // 「只檢測正在編輯的筆記」：切換筆記或屬性更新時，只檢查目前開啟的那一篇
   registerAutoEvents() {
@@ -21631,7 +24689,9 @@ Object.assign(FocusFileManagerPlugin.prototype, {
     if (!rules.length) return out;
     const noteRules = rules.filter((x) => x.r.kind !== 'file');
     if (noteRules.length) {
+      const Y = makeYielder();
       for (const f of onlyFile ? [onlyFile] : vault.getMarkdownFiles()) {
+        if (!onlyFile) await Y();
         if (f.path.startsWith(vault.configDir + '/')) continue;
         if (!this.autoInScope(f.path)) continue;
         const fm = (this.app.metadataCache.getFileCache(f) || {}).frontmatter;
@@ -21676,7 +24736,7 @@ Object.assign(FocusFileManagerPlugin.prototype, {
       if (ex && !(ex instanceof TFile)) continue;
       if (ex && act === 'copy' && (await this.sameFile(ex, f))) continue; // 已經複製過、內容相同
       if (this.autoDeclined.has(f.path + '→' + np)) continue;
-      list.push({ kind: act, file: f, rule: r, ruleNo: no, dest: dir, np, onExists: t.onExists || 'ask', ySet: t.setProp && String(t.setProp).trim() ? { prop: String(t.setProp).trim(), value: t.setValue } : null, id: act + ':' + f.path + '→' + np });
+      list.push({ kind: act, file: f, rule: r, ruleNo: no, dest: dir, np, onExists: t.onExists || 'ask', ySets: destYSets(t), id: act + ':' + f.path + '→' + np });
     }
     out.push(...this.autoOrder(list));
   },
@@ -21701,7 +24761,9 @@ Object.assign(FocusFileManagerPlugin.prototype, {
     const found = [];
     if (src.kind === 'vault') {
       const base = src.path === '/' ? '' : src.path;
+      const Y = makeYielder();
       for (const f of vault.getFiles()) {
+        await Y();
         if (f.path.startsWith(vault.configDir + '/') || (base && !f.path.startsWith(base + '/'))) continue;
         const rel = base ? f.path.slice(base.length + 1) : f.path;
         if (!r.recursive && rel.includes('/')) continue;
@@ -21758,9 +24820,11 @@ Object.assign(FocusFileManagerPlugin.prototype, {
   async autoApply(plans) {
     const vault = this.app.vault;
     let moved = 0, copied = 0, skipped = 0, failed = 0, firstErr = '', attMoved = 0, attCopied = 0;
+    const touched = new Map();
     this._conflictAll = null;
     const logCtx = (pl) => ({ auto: pl.rule && pl.rule.mode === 'full' ? 'full' : pl.rule && pl.rule.mode === 'manual' ? undefined : 'semi' });
     for (const pl of plans.slice(0, 200)) {
+      const before = moved + copied;
       try {
         if (!pl.fileMode) {
           const f = vault.getAbstractFileByPath(pl.file.path);
@@ -21776,13 +24840,14 @@ Object.assign(FocusFileManagerPlugin.prototype, {
           const attCtx = pl.rule && pl.rule.moveAttach ? this.autoAttachList(f) : null;
           await ensureFolderPath(vault, parentPath(np));
           let note;
-          if (pl.kind === 'copy') { note = await vault.copy(f, np); copied++; }
-          else { this._logCtx = logCtx(pl); await this.moveSmart(f, np); this._logCtx = null; note = f; moved++; }
-          if (pl.ySet) {
+          const keepAttach = !!(pl.rule && pl.rule.moveAttach), fixLinks = !!pl.rule && pl.rule.fixAttachLinks !== false && !keepAttach;
+          if (pl.kind === 'copy') { this._logCtx = Object.assign(logCtx(pl), { quiet: true }); try { note = await vault.copy(f, np); } finally { this._logCtx = logCtx(pl); } this.logAdd('copy', note, f.path); this._logCtx = null; copied++; if (fixLinks) await this.fixCopiedLinks(f, note); }
+          else { this._logCtx = logCtx(pl); if (pl.rule && pl.rule.fixAttachLinks === false && !keepAttach) await vault.rename(f, np); else await this.moveSmart(f, np); this._logCtx = null; note = f; moved++; }
+          if (pl.ySets && pl.ySets.length) {
             try {
               await this.app.fileManager.processFrontMatter(note, (fm) => {
                 const ctx = { stem: note.basename, ext: note.extension, folder: note.parent && !note.parent.isRoot() ? note.parent.name : '', fm };
-                fm[pl.ySet.prop] = coerceYamlValue(expandTpl(String(pl.ySet.value == null ? '' : pl.ySet.value), ctx));
+                pl.ySets.forEach((y) => { fm[y.prop] = coerceYamlValue(expandTpl(String(y.value == null ? '' : y.value), ctx)); });
               });
             } catch (e) { console.error(e); }
           }
@@ -21802,7 +24867,7 @@ Object.assign(FocusFileManagerPlugin.prototype, {
             if (dec === 'seq') target = uniqueVaultPath(vault, target); else await this.app.fileManager.trashFile(ex);
           }
           await ensureFolderPath(vault, parentPath(target));
-          if (pl.kind === 'copy') { await vault.copy(f, target); copied++; continue; }
+          if (pl.kind === 'copy') { this._logCtx = Object.assign(logCtx(pl), { quiet: true }); let cp; try { cp = await vault.copy(f, target); } finally { this._logCtx = logCtx(pl); } this.logAdd('copy', cp, f.path); this._logCtx = null; copied++; continue; }
           this._logCtx = logCtx(pl);
           await this.moveSmart(f, target);
           this._logCtx = null;
@@ -21821,15 +24886,23 @@ Object.assign(FocusFileManagerPlugin.prototype, {
           if (dec === 'skip') { skipped++; continue; }
           if (dec === 'seq') rel = await this.bkUniqueRel(dst, rel);
         }
-        const where = await this.bkWrite(dst, rel, buf, 'overwrite');
-        if (where === null) { skipped++; continue; }
-        if (pl.kind === 'move') {
-          if (src.kind === 'vault') await this.app.fileManager.trashFile(vault.getAbstractFileByPath(pl.srcRel));
-          else await extDelete(src.en, pl.srcRel);
-          moved++;
-        } else copied++;
-      } catch (e) { this._logCtx = null; console.error(e); failed++; if (!firstErr) firstErr = e && e.message ? e.message : String(e); }
+        this._logCtx = Object.assign(logCtx(pl), { quiet: true });
+        let where;
+        try {
+          where = await this.bkWrite(dst, rel, buf, 'overwrite');
+          if (where !== null && pl.kind === 'move') {
+            if (src.kind === 'vault') await this.app.fileManager.trashFile(vault.getAbstractFileByPath(pl.srcRel));
+            else await extDelete(src.en, pl.srcRel);
+          }
+        } finally { this._logCtx = logCtx(pl); }
+        if (where === null) { this._logCtx = null; skipped++; continue; }
+        this.logAdd(pl.kind === 'move' ? 'move' : 'copy', { path: dst.kind === 'vault' ? String(where || rel) : (dst.en && dst.en.name ? dst.en.name + ': ' : '') + rel, extension: extExtOf(rel) }, pl.srcRel, { dest: dst.kind === 'ext' ? (dst.en.name || dst.en.path) : undefined });
+        this._logCtx = null;
+        if (pl.kind === 'move') moved++; else copied++;
+      } catch (e) { this._logCtx = null; console.error(e); failed++; if (!firstErr) firstErr = e && e.message ? e.message : String(e); this.logAdd('error', { path: String(pl.fileMode ? pl.srcRel : (pl.file && pl.file.path) || ''), extension: '' }, null, { dest: e && e.message ? e.message : String(e) }); }
+      finally { if (pl.rule && pl.rule.id && moved + copied > before) touched.set(pl.rule.id, (touched.get(pl.rule.id) || 0) + (moved + copied - before)); }
     }
+    touched.forEach((n, id) => this.recordRuleStat(id, n));
     const parts = [];
     if (moved || !copied) parts.push(_t("Moved {0} files", moved));
     if (copied) parts.push(_t("Copied {0} files", copied));
@@ -21901,7 +24974,7 @@ Object.assign(FFMSettingTab.prototype, {
       .addButton((b) => b.setButtonText(_t("Add style")).onClick(async () => { (s.htmlStyles || (s.htmlStyles = [])).push({ id: 'c' + uid(), name: _t("My style"), layout: 'side', title: true, css: DEFAULT_HTML_STYLES[1].css }); await save(); this.display(); }));
     DEFAULT_HTML_STYLES.forEach((st) => {
       new Setting(el.createDiv({ cls: 'ffm-preset-card' })).setName(_t(st.name)).setDesc(_t("Built-in style (light + dark)"))
-        .addButton((b) => b.setButtonText(_t("Duplicate as custom style")).onClick(async () => { (s.htmlStyles || (s.htmlStyles = [])).push({ id: 'c' + uid(), name: _t(st.name) + ' 2', layout: st.layout || 'side', title: st.title !== false, css: st.css }); await save(); this.display(); }));
+        .addExtraButton((b) => b.setIcon('copy').setTooltip(_t("Duplicate as custom style")).onClick(async () => { (s.htmlStyles || (s.htmlStyles = [])).push({ id: 'c' + uid(), name: _t(st.name) + ' 2', layout: st.layout || 'side', title: st.title !== false, css: st.css }); await save(); this.display(); }));
     });
     (s.htmlStyles || []).forEach((st, idx) => {
       const card = el.createDiv({ cls: 'ffm-preset-card' });
@@ -21943,134 +25016,24 @@ Object.assign(FFMSettingTab.prototype, {
     };
     pathList('autoInclude', _t("Search paths"), _t("Folders or files to search. \"/\" = the whole vault (default). Empty list = the whole vault. Switch a path off to skip it"));
     pathList('autoExclude', _t("Excluded paths"), _t("Folders or files that are never searched or moved"));
-    new Setting(el).setName(_t("Run a check now")).setDesc(s.autoLastResult ? _t("Last result: ") + s.autoLastResult : _t("Has not run yet"))
-      .addButton((b) => b.setButtonText(_t("Run now")).onClick(async () => { await p.autoTick(true, true); this.display(); }));
+    new Setting(el).setName(_t("Run all rules once now")).setDesc(s.autoLastResult ? _t("Last result: ") + s.autoLastResult : _t("Has not run yet"))
+      .addButton((b) => b.setButtonText(_t("Run all once")).onClick(async () => { await p.autoTick(true, true); this.display(); }));
     new Setting(el).setName(_t("Rules")).setDesc(_t("Notes: when the YAML properties match, the note is moved or copied. Files: files in a vault folder or an external path are moved or copied by name / extension. A rule can have several destinations (one move plus any copies). Only the first matching rule is applied to a note"))
-      .addButton((b) => b.setButtonText(_t("Add rule")).setCta().onClick(async () => { (s.autoRules || (s.autoRules = [])).push({ id: uid(), enabled: true, note: '', kind: 'note', conds: [{ prop: '', values: '' }], match: 'all', from: '', to: '', targets: [{ to: '', action: 'move' }], filter: '', recursive: false, keepTree: true, mode: 'semi', interval: null }); await save(); this.display(); }));
+      .addButton((b) => b.setButtonText(_t("Add rule")).setCta().onClick(() => new FFMRuleModal(this.app, this, 'move', -1).open()));
+    const rlist = el.createDiv({ cls: 'ffm-rs-list' });
+    if (!(s.autoRules || []).length) rlist.createDiv({ cls: 'ffm-rs-empty', text: _t("No rules yet. Press \"Add rule\" to create one") });
     (s.autoRules || []).forEach((r, i) => {
-      const card = el.createDiv({ cls: 'ffm-rule-table' + (r.enabled === false ? ' is-off' : '') });
-      const cap = (cell, text) => cell.createDiv({ cls: 'ffm-rule-cap', text });
       const mv = (d) => async () => { const j = i + d; if (j < 0 || j >= s.autoRules.length) return; const [x] = s.autoRules.splice(i, 1); s.autoRules.splice(j, 0, x); await save(true); this.display(); };
-      if (!r.sched) r.sched = { on: false, monthDays: '', weekdays: [], from: '', to: '' };
-      // 第一行：編號、啟用開關、註釋、YAML 屬性與值（條件之間用 和(AND)／或(OR) 連接）、上下移動／複製／刪除
-      const r1 = card.createDiv({ cls: 'ffm-rule-row ffm-rule-row1' });
-      r1.createDiv({ cls: 'ffm-rule-no', text: '#' + (i + 1) });
-      const c0 = r1.createDiv({ cls: 'ffm-rule-cell ffm-rule-toggle' }); cap(c0, _t("Switch"));
-      new obsidian.ToggleComponent(c0).setValue(r.enabled !== false).onChange(async (v) => { r.enabled = v; card.toggleClass('is-off', !v); await save(true); });
-      const c1 = r1.createDiv({ cls: 'ffm-rule-cell ffm-rule-note' }); cap(c1, _t("Rule name"));
-      new obsidian.TextComponent(c1).setPlaceholder(_t("Rule name")).setValue(r.note || '').onChange(async (v) => { r.note = v; await save(); });
-      const c2 = r1.createDiv({ cls: 'ffm-rule-cell ffm-rule-yaml' }); const capC2 = cap(c2, _t("YAML property and value")); if (r.kind === 'file') capC2.setText(_t("File filter"));
-      if (r.kind === 'file') {
-        const l1 = c2.createDiv({ cls: 'ffm-rule-cond' });
-        new obsidian.TextComponent(l1).setPlaceholder(_t("e.g. jpg, png, *.pdf, report*")).setValue(r.filter || '').onChange(async (v) => { r.filter = v; await save(); });
-        c2.createDiv({ cls: 'ffm-rule-cap', text: _t("Empty = all files. A word without a dot is an extension; * and ? work as wildcards") });
-        const l2 = c2.createDiv({ cls: 'ffm-rule-cond ffm-rule-toggle' });
-        l2.createSpan({ text: _t("Include subfolders") });
-        new obsidian.ToggleComponent(l2).setValue(!!r.recursive).onChange(async (v) => { r.recursive = v; await save(true); this.display(); });
-        if (r.recursive) {
-          const l3 = c2.createDiv({ cls: 'ffm-rule-cond ffm-rule-toggle' });
-          l3.createSpan({ text: _t("Keep the subfolder structure") });
-          new obsidian.ToggleComponent(l3).setValue(r.keepTree !== false).onChange(async (v) => { r.keepTree = v; await save(true); });
-        }
-      } else {
-      if (!Array.isArray(r.ops)) r.ops = ruleOps(r);
-      (r.conds || (r.conds = [])).forEach((c, k) => {
-        if (k > 0) { // 這個條件與上一個條件之間：和(AND)／或(OR)，各自獨立
-          const j = c2.createEl('button', { cls: 'ffm-join-chip' });
-          const sync = () => { const or = r.ops[k - 1] === 'or'; j.setText(or ? _t("OR (or)") : _t("AND (and)")); j.toggleClass('is-or', or); j.toggleClass('is-and', !or); };
-          sync(); j.onclick = async () => { r.ops[k - 1] = r.ops[k - 1] === 'or' ? 'and' : 'or'; sync(); await save(); };
-        }
-        const box = c2.createDiv({ cls: 'ffm-rule-condbox' });
-        const line = box.createDiv({ cls: 'ffm-rule-cond ffm-rule-cond-name' });
-        const line2 = box.createDiv({ cls: 'ffm-rule-cond ffm-rule-cond-cmp' });
-        const tp = new obsidian.TextComponent(line).setPlaceholder(_t("YAML property")).setValue(c.prop || ''); tp.onChange(async (v) => { c.prop = v.trim(); await save(); }); tp.inputEl.setAttr('list', dlProps);
-        new obsidian.ExtraButtonComponent(line).setIcon('x').setTooltip(_t("Remove")).onClick(async () => { r.conds.splice(k, 1); r.ops.splice(Math.max(0, k - 1), 1); if (!r.conds.length) r.conds.push({ prop: '', values: '' }); await save(); this.display(); });
-        const tl = new obsidian.TextComponent(line2).setPlaceholder(_t("Left value (optional)")).setValue(c.left || ''); tl.inputEl.addClass('ffm-cond-left'); tl.inputEl.title = _t("Filled: compares \"left value ⟨operator⟩ property value\". Empty: compares \"property value ⟨operator⟩ right value\". For a range, left = from and right = to");
-        tl.onChange(async (v) => { c.left = v; await save(); });
-        new obsidian.DropdownComponent(line2).addOptions({ '=': _t("= (any of the values)"), '!=': '≠', '>': '>', '>=': '≥', '<': '<', '<=': '≤', 'between': _t("Range (left ≤ property ≤ right)") }).setValue(c.cmp || '=').onChange(async (v) => { c.cmp = v; await save(); });
-        new obsidian.TextComponent(line2).setPlaceholder(_t("Value(s), comma separated")).setValue(c.values || '').onChange(async (v) => { c.values = v; await save(); });
-      });
-      const foot = c2.createDiv({ cls: 'ffm-rule-cond ffm-rule-foot' });
-      foot.createEl('button', { cls: 'ffm-btn', text: _t("+ Add property") }).onclick = async () => { r.conds.push({ prop: '', values: '' }); r.ops.push('and'); await save(); this.display(); };
-      c2.createDiv({ cls: 'ffm-rule-cap', text: _t("Layout: YAML property on the first line; second line = left value, operator, right value. Range example: 2026-01-01 ≤ date property ≤ 2026-12-31") });
-      c2.createDiv({ cls: 'ffm-rule-cap', text: _t("> < ≥ ≤ compare numbers, dates (2026-12-05), times (09:30). Relative dates: today, now+3d, today-1w. With these operators only the first value is used") });
-      }
-      const act = r1.createDiv({ cls: 'ffm-rule-actions' });
-      new obsidian.ExtraButtonComponent(act).setIcon('arrow-up').setTooltip(_t("Move up")).onClick(mv(-1));
-      new obsidian.ExtraButtonComponent(act).setIcon('arrow-down').setTooltip(_t("Move down")).onClick(mv(1));
-      new obsidian.ExtraButtonComponent(act).setIcon('copy').setTooltip(_t("Duplicate this rule")).onClick(async () => { s.autoRules.splice(i + 1, 0, JSON.parse(JSON.stringify(Object.assign({}, r, { id: uid(), note: (r.note || '') + ' 2' })))); await save(true); this.display(); });
-      new obsidian.ExtraButtonComponent(act).setIcon('trash').setTooltip(_t("Delete this rule")).onClick(async () => { s.autoRules.splice(i, 1); await save(true); this.display(); });
-      // 第二行：來源範圍、移動到
-      const r2 = card.createDiv({ cls: 'ffm-rule-row ffm-rule-row2 ffm-rule-row2c3' });
-      const d0 = r2.createDiv({ cls: 'ffm-rule-cell' }); cap(d0, _t("Rule type"));
-      new obsidian.DropdownComponent(d0).addOption('note', _t("Notes (YAML properties)")).addOption('file', _t("Files (can use external paths)")).setValue(r.kind === 'file' ? 'file' : 'note')
-        .onChange(async (v) => { r.kind = v; await save(true); this.display(); });
-      const d1 = r2.createDiv({ cls: 'ffm-rule-cell' }); cap(d1, r.kind === 'file' ? _t("Source folder (vault or external path)") : _t("Source scope (folder / file)"));
-      if (r.kind === 'file') buildLocPicker(p, d1, { value: r.from || '', role: 'source', dlId: dlFolders, onChange: async (v) => { r.from = v; await save(true); } });
-      else { const sc = new obsidian.TextComponent(d1).setPlaceholder(_t("Empty = all search paths")).setValue(r.from || ''); sc.onChange(async (v) => { r.from = v; await save(); }); sc.inputEl.setAttr('list', dlAll); }
-      d1.createDiv({ cls: 'ffm-rule-cap', text: _t("Exclude (one per line: sub-folder, sub-file, name, or a pattern with * ?)") });
-      new obsidian.TextAreaComponent(d1).setPlaceholder('Templates\nArchive/*\n*.tmp').setValue(r.exclude || '').onChange(async (v) => { r.exclude = v; await save(); });
-      if (r.kind !== 'file') {
-        const la = d1.createDiv({ cls: 'ffm-rule-cond ffm-rule-toggle' });
-        la.createSpan({ text: _t("Move attachments with the note") });
-        new obsidian.ToggleComponent(la).setValue(!!r.moveAttach).onChange(async (v) => { r.moveAttach = v; await save(true); });
-        d1.createDiv({ cls: 'ffm-rule-cap', text: _t("Attachments that other notes also use are copied instead of moved") });
-      }
-      const d2 = r2.createDiv({ cls: 'ffm-rule-cell' }); cap(d2, _t("Destinations"));
-      const targets = () => { if (!Array.isArray(r.targets) || !r.targets.length) r.targets = [{ to: r.to || '', action: 'move' }]; return r.targets; };
-      const syncTo = () => { const t = targets(), m = t.find((x) => x.action !== 'copy') || t[0]; r.to = m ? m.to : ''; };
-      targets().forEach((t, k) => {
-        const dcard = d2.createDiv({ cls: 'ffm-dest-card' }), head = dcard.createDiv({ cls: 'ffm-dest-head' });
-        new obsidian.DropdownComponent(head).addOption('move', _t("Move")).addOption('copy', _t("Copy")).setValue(t.action === 'copy' ? 'copy' : 'move')
-          .onChange(async (v) => { t.action = v; syncTo(); await save(true); this.display(); });
-        head.createSpan({ cls: 'ffm-dest-no', text: _t("Destination") + ' ' + (k + 1) });
-        head.createSpan({ cls: 'ffm-dest-sp' });
-        if (targets().length > 1) new obsidian.ExtraButtonComponent(head).setIcon('x').setTooltip(_t("Remove")).onClick(async () => { r.targets.splice(k, 1); syncTo(); await save(true); this.display(); });
-        if (r.kind === 'file') buildLocPicker(p, dcard, { value: t.to || '', role: 'dest', dlId: dlFolders, onChange: async (v) => { t.to = v; syncTo(); await save(true); } });
-        else { const tx = new obsidian.TextComponent(dcard).setPlaceholder(_t("Destination folder")).setValue(t.to || ''); tx.onChange(async (v) => { t.to = v; syncTo(); await save(true); }); tx.inputEl.setAttr('list', dlFolders); tx.inputEl.addClass('ffm-dest-input'); }
-        ruleDestOptions(dcard, t, { isNote: r.kind !== 'file', save, rerender: () => this.display() });
-      });
-      if (targets().filter((x) => x.action !== 'copy').length > 1) d2.createDiv({ cls: 'ffm-rule-cap', text: _t("Only the first Move is moved; the other ones are copied") });
-      d2.createEl('button', { cls: 'ffm-btn', text: _t("+ Add destination") }).onclick = async () => { targets().push({ to: '', action: 'copy' }); await save(); this.display(); };
-      // 第三行：搜索間隔（跟隨上方／自訂／只檢測正在編輯的筆記）、模式、是否啟用時間範圍
-      const r3 = card.createDiv({ cls: 'ffm-rule-row ffm-rule-row3' });
-      const d3 = r3.createDiv({ cls: 'ffm-rule-cell ffm-rule-interval' }); cap(d3, _t("Search interval"));
-      const line = d3.createDiv({ cls: 'ffm-rule-cond' });
-      let num, unit;
-      const showCustom = () => { const on = !!r.interval && !r.interval.active && !r.interval.launch; num.inputEl.style.display = on ? '' : 'none'; unit.selectEl.style.display = on ? '' : 'none'; };
-      const ddI = new obsidian.DropdownComponent(line).addOption('follow', _t("Follow the setting above")).addOption('custom', _t("Custom"));
-      if (r.kind !== 'file') ddI.addOption('active', _t("Active note only (the note being edited)"));
-      ddI.addOption('launch', _t("Only when Obsidian opens"))
-        .setValue(!r.interval ? 'follow' : r.interval.active ? 'active' : r.interval.launch ? 'launch' : 'custom').onChange(async (v) => {
-          r.interval = v === 'custom' ? Object.assign({ value: 5, unit: 'minute' }, r.interval && !r.interval.active && !r.interval.launch ? r.interval : {}) : v === 'active' ? { active: true } : v === 'launch' ? { launch: true } : null;
-          showCustom(); await save(true);
-        });
-      num = new obsidian.TextComponent(line); num.inputEl.type = 'number'; num.inputEl.min = '1'; num.setValue(String((r.interval && r.interval.value) || 5)).onChange(async (v) => { r.interval = Object.assign({ unit: 'minute' }, r.interval, { value: Math.max(1, Number(v) || 1) }); await save(true); });
-      unit = new obsidian.DropdownComponent(line); UNITS.forEach(([k, l]) => unit.addOption(k, l)); unit.setValue((r.interval && r.interval.unit) || 'minute').onChange(async (v) => { r.interval = Object.assign({ value: 5 }, r.interval, { unit: v }); await save(true); });
-      showCustom();
-      const d4 = r3.createDiv({ cls: 'ffm-rule-cell' }); cap(d4, _t("Mode"));
-      let runBtn;
-      new obsidian.DropdownComponent(d4).addOption('semi', _t("Semi-automatic (ask first)")).addOption('full', _t("Fully automatic")).addOption('manual', _t("Manual (run it yourself)")).setValue(r.mode === 'full' ? 'full' : r.mode === 'manual' ? 'manual' : 'semi').onChange(async (v) => { r.mode = v; if (runBtn) runBtn.style.display = v === 'manual' ? '' : 'none'; await save(true); });
-      runBtn = d4.createEl('button', { cls: 'ffm-btn mod-cta', text: _t("Run") }); runBtn.style.display = r.mode === 'manual' ? '' : 'none';
-      runBtn.onclick = () => this.plugin.runAutoRuleNow(i);
-      const d5 = r3.createDiv({ cls: 'ffm-rule-cell' }); cap(d5, _t("Time window"));
-      const winBox = card.createDiv({ cls: 'ffm-rule-row ffm-rule-row4' });
-      new obsidian.ToggleComponent(d5).setValue(!!r.sched.on).setTooltip(_t("Only run inside the time window")).onChange(async (v) => { r.sched.on = v; winBox.style.display = v ? '' : 'none'; await save(); });
-      winBox.style.display = r.sched.on ? '' : 'none';
-      const w1 = winBox.createDiv({ cls: 'ffm-rule-cell' }); cap(w1, _t("Days of the month (1,15,L = last day)"));
-      new obsidian.TextComponent(w1).setPlaceholder(_t("Empty = every day")).setValue(r.sched.monthDays || '').onChange(async (v) => { r.sched.monthDays = v; await save(); });
-      const w2 = winBox.createDiv({ cls: 'ffm-rule-cell' }); cap(w2, _t("Days of the week (empty = every day)"));
-      const wd = w2.createDiv({ cls: 'ffm-wd' });
-      const names = obsidian.moment.weekdaysShort();
-      [1, 2, 3, 4, 5, 6, 0].forEach((n) => {
-        const b = wd.createEl('button', { cls: 'ffm-wd-btn' + ((r.sched.weekdays || []).includes(n) ? ' is-on' : ''), text: names[n] });
-        b.onclick = async () => { const set = new Set(r.sched.weekdays || []); if (set.has(n)) set.delete(n); else set.add(n); r.sched.weekdays = [...set]; b.toggleClass('is-on', set.has(n)); await save(); };
-      });
-      const w3 = winBox.createDiv({ cls: 'ffm-rule-cell' }); cap(w3, _t("Time of day (from – to, empty = all day)"));
-      const tr = w3.createDiv({ cls: 'ffm-rule-cond' });
-      const t1 = tr.createEl('input', { type: 'time' }); t1.value = r.sched.from || ''; t1.onchange = async () => { r.sched.from = t1.value; await save(); };
-      tr.createSpan({ text: '–' });
-      const t2 = tr.createEl('input', { type: 'time' }); t2.value = r.sched.to || ''; t2.onchange = async () => { r.sched.to = t2.value; await save(); };
+      const ex = String(r.exclude || '').split('\n').filter((x) => x.trim()).length;
+      const tg = ruleTargets(r).map((t) => (t.action === 'copy' ? _t("Copy to {0}", t.to || _t("(not set)")) : _t("Move to {0}", t.to || _t("(not set)"))));
+      const win = ruleWindowText(r);
+      ruleSummaryCard(rlist, { r, no: i + 1, save: () => save(true), onEdit: () => new FFMRuleModal(this.app, this, 'move', i).open(), onUp: mv(-1), onDown: mv(1),
+        onCopy: async () => { s.autoRules.splice(i + 1, 0, JSON.parse(JSON.stringify(Object.assign({}, r, { id: uid(), note: (r.note || '') + ' 2' })))); await save(true); this.display(); },
+        onDel: async () => { s.autoRules.splice(i, 1); await save(true); this.display(); }, onRun: () => p.runAutoRuleNow(i),
+        rows: [[_t("Conditions"), moveCondLines(r)], [_t("Source location"), (String(r.from || '').trim() || _t("All search paths")) + (ex ? ' · ' + _t("Excluding {0} pattern(s)", ex) : '')],
+          [_t("Destinations"), tg], [_t("Schedule & mode"), [ruleIntervalText(r, s.autoInterval) + (win ? ' · ' + _t("Time window") + ': ' + win : '')]],
+          [_t("Attachments"), r.kind !== 'file' ? (r.moveAttach ? _t("Moved / copied together with the note") : (r.fixAttachLinks === false ? _t("Attachment links are left unchanged") : _t("Attachment links are updated"))) : ''],
+          [_t("Run history"), ruleStatText(p, r.id)]] });
     });
   },
 });
@@ -22188,9 +25151,15 @@ function ruleDestOptions(parent, t, o) {
       .setValue(t.onExists || 'ask').onChange(async (v) => { t.onExists = v; await o.save(); });
   }
   if (o.isNote) {
-    const l5 = line(_t("Change a YAML value"));
-    new obsidian.TextComponent(l5).setPlaceholder(_t("YAML property")).setValue(t.setProp || '').onChange(async (v) => { t.setProp = v.trim(); await o.save(); });
-    new obsidian.TextComponent(l5).setPlaceholder(_t("New value")).setValue(t.setValue || '').onChange(async (v) => { t.setValue = v; await o.save(); });
+    if (!Array.isArray(t.sets)) { t.sets = t.setProp ? [{ prop: t.setProp, value: t.setValue || '' }] : []; delete t.setProp; delete t.setValue; }
+    box.createDiv({ cls: 'ffm-dest-lab', text: _t("Change YAML values") });
+    t.sets.forEach((y, yi) => {
+      const l5 = box.createDiv({ cls: 'ffm-rule-cond ffm-dest-optline' });
+      new obsidian.TextComponent(l5).setPlaceholder(_t("YAML property")).setValue(y.prop || '').onChange(async (v) => { y.prop = v.trim(); await o.save(); });
+      new obsidian.TextComponent(l5).setPlaceholder(_t("New value")).setValue(y.value || '').onChange(async (v) => { y.value = v; await o.save(); });
+      new obsidian.ExtraButtonComponent(l5).setIcon('x').setTooltip(_t("Remove")).onClick(() => { t.sets.splice(yi, 1); o.rerender(); });
+    });
+    box.createEl('button', { cls: 'ffm-btn', text: _t("+ Add YAML change") }).onclick = () => { t.sets.push({ prop: '', value: '' }); o.rerender(); };
   }
   box.createDiv({ cls: 'ffm-rule-cap', text: _t("Tokens: {name} {ext} {date} {time} {datetime} {date:YYYYMMDD} {seq} {seq:3} {prop:key} {folder}. Empty name rule = keep the name") });
 }
@@ -22198,9 +25167,9 @@ Object.assign(FFMSettingTab.prototype, {
   // 檔案資訊自訂排序：拖動、或在項目上按右鍵（往前／往後／上一行／下一行／移動到指定位置）
   renderMetaOrder(el, save) {
     const p = this.plugin, s = p.settings;
-    const LAB = { ext: _t("Extension"), ctime: _t("Created time"), size: _t("Size"), count: _t("Counts (folder statistics)"), yaml: _t("YAML info"), open: _t("Open icons") };
+    const LAB = { ext: _t("Extension"), ctime: _t("Created time"), mtime: _t("Modified time"), size: _t("Size"), count: _t("Counts (folder statistics)"), yaml: _t("YAML info"), open: _t("Open icons") };
     const lines = metaLinesOf(s);
-    const ON = { ext: !!s.show.extension, ctime: !!s.show.ctime, size: !!s.show.size, count: !!(s.show.folderFileCount || s.show.folderSubCount), yaml: !!(s.yamlShow && s.yamlShow.enabled), open: s.openIconStyle === 'inline' && (s.showOpenIcon !== false || s.showTabButton !== false) };
+    const ON = { ext: !!s.show.extension, ctime: !!s.show.ctime, mtime: !!s.show.mtime, size: !!s.show.size, count: !!(s.show.folderFileCount || s.show.folderSubCount), yaml: !!(s.yamlShow && s.yamlShow.enabled), open: s.openIconStyle === 'inline' && (s.showOpenIcon !== false || s.showTabButton !== false) };
     const box = el.createDiv({ cls: 'ffm-mo' });
     box.createDiv({ cls: 'setting-item-description', text: _t("Drag an item, or right-click it, to change its order. Line 1 is the line of the file name; other lines are below it. In this mode the per-item position setting is not used") });
     const commit = async (L) => { s.metaLines = L; await save(); this.display(); };
@@ -22406,7 +25375,7 @@ class ColorPickerModal extends Modal {
     drag(hue, (x) => { h = x * 360; });
     drag(alpha, (x) => { al = Math.round(x * 100) / 100; });
     out.addEventListener('input', () => { const c4 = colorToRgba(parseColor(out.value, o.aliasMap)); if (c4) { setFromRgb(c4.slice(0, 3)); al = c4[3]; paint('out'); } });
-    const appObj = o.app || window.app;
+    const appObj = o.app;
     const plug = appObj && appObj.plugins && appObj.plugins.plugins ? appObj.plugins.plugins['focus-file-manager'] : null;
     const S = plug ? plug.settings : {};
     const favs = () => (S.colorFavs || (S.colorFavs = DEFAULT_COLOR_FAVS.slice()));
@@ -22484,7 +25453,7 @@ function colorWidget(setting, o) {
     sw.onclick = () => {
       const cur = input.value.trim(); const rgb = cur && /^var\(|^transparent$/i.test(cur) ? cssColorToRgba(cur) : null;
       const initial = rgb ? '#' + rgb.slice(0, 3).map((n) => n.toString(16).padStart(2, '0')).join('') : cur;
-      new ColorPickerModal(o.app || window.app, { title: (setting.nameEl && setting.nameEl.textContent) || _t("Pick a color"), value: initial, aliasMap: o.aliasMap, onApply: (val) => { set(val); input.value = val || def || ''; paint(); } }).open();
+      new ColorPickerModal(o.app, { title: (setting.nameEl && setting.nameEl.textContent) || _t("Pick a color"), value: initial, aliasMap: o.aliasMap, onApply: (val) => { set(val); input.value = val || def || ''; paint(); } }).open();
     };
     handles.push({ setValue: (val) => { input.value = val || def || ''; paint(); } });
   };
@@ -22497,10 +25466,10 @@ function colorWidget(setting, o) {
 /* ==== [BatchCreate+] END color ==== */
 
 /* ==== [BatchCreate+] BEGIN: 活動紀錄（創建／修改／移動／重新命名／刪除／備份／自動化）+ 修改比對 + 消息 ==== */
-const LOG_OPS = ['create', 'modify', 'move', 'rename', 'delete', 'backup'];
-const LOG_ICON = { create: 'file-plus', modify: 'pencil', move: 'folder-input', rename: 'text-cursor-input', delete: 'trash-2', backup: 'database-backup', 'auto-full': 'bot', 'auto-semi': 'user-check' };
-const logLabel = (o) => ({ create: _t("Log: created"), modify: _t("Log: modified"), move: _t("Log: moved"), rename: _t("Log: renamed"), delete: _t("Log: deleted"), backup: _t("Log: backup"), 'auto-full': _t("Automation (full)"), 'auto-semi': _t("Automation (semi)") }[o] || o);
-const logTip = (o) => ({ create: _t("A new file or folder was created"), modify: _t("A file was edited and saved (text files can be compared)"), move: _t("An item was moved to another folder"), rename: _t("An item was renamed in the same folder"), delete: _t("An item was deleted"), backup: _t("A file was copied by a backup rule"), 'auto-full': _t("Done automatically by a rule (fully automatic)"), 'auto-semi': _t("Done by a rule after you confirmed (semi-automatic)") }[o] || '');
+const LOG_OPS = ['create', 'modify', 'move', 'rename', 'delete', 'copy', 'export', 'backup', 'error'];
+const LOG_ICON = { create: 'file-plus', modify: 'pencil', move: 'folder-input', rename: 'text-cursor-input', delete: 'trash-2', backup: 'database-backup', copy: 'copy', export: 'file-output', error: 'alert-triangle', 'auto-full': 'bot', 'auto-semi': 'user-check' };
+const logLabel = (o) => ({ create: _t("Log: created"), modify: _t("Log: modified"), move: _t("Log: moved"), rename: _t("Log: renamed"), delete: _t("Log: deleted"), backup: _t("Log: backup"), copy: _t("Log: copied"), export: _t("Log: exported"), error: _t("Log: error"), 'auto-full': _t("Automation (full)"), 'auto-semi': _t("Automation (semi)") }[o] || o);
+const logTip = (o) => ({ create: _t("A new file or folder was created"), modify: _t("A file was edited and saved (text files can be compared)"), move: _t("An item was moved to another folder"), rename: _t("An item was renamed in the same folder"), delete: _t("An item was deleted"), backup: _t("A file was copied by a backup rule"), copy: _t("A file was copied by an automation rule"), export: _t("Files were exported (HTML / Markdown / EPUB / images)"), error: _t("An automation or backup action failed"), 'auto-full': _t("Done automatically by a rule (fully automatic)"), 'auto-semi': _t("Done by a rule after you confirmed (semi-automatic)") }[o] || '');
 const LOG_TEXT_MAX = 200000;
 // 簡單的行差異：去掉共同頭尾後，中間用 LCS（太大就整段視為取代）
 function lineDiffOps(a, b) {
@@ -22538,9 +25507,10 @@ Object.assign(FocusFileManagerPlugin.prototype, {
     const cache = async (f) => { try { if (f instanceof TFile && TEXT_EDIT_EXT.has(f.extension.toLowerCase()) && f.stat.size < LOG_TEXT_MAX) this._txt.set(f.path, await v.cachedRead(f)); } catch (e) { /* ignore */ } };
     this.registerEvent(this.app.workspace.on('file-open', (f) => { if (f) cache(f); }));
     const act = this.app.workspace.getActiveFile(); if (act) cache(act);
-    this.registerEvent(v.on('create', (f) => { if (on(f)) this.logAdd('create', f); }));
+    const quiet = () => !!(this._logCtx && this._logCtx.quiet);
+    this.registerEvent(v.on('create', (f) => { if (on(f) && !quiet()) this.logAdd('create', f); }));
     this.registerEvent(v.on('modify', (f) => { if (on(f) && f instanceof TFile) this.logModify(f); }));
-    this.registerEvent(v.on('delete', (f) => { if (on(f)) { this.logAdd('delete', f); if (this._txt) this._txt.delete(f.path); } }));
+    this.registerEvent(v.on('delete', (f) => { if (on(f) && !quiet()) { this.logAdd('delete', f); if (this._txt) this._txt.delete(f.path); } }));
     this.registerEvent(v.on('rename', (f, old) => { if (on(f)) { this.logAdd(parentPath(old) === parentPath(f.path) ? 'rename' : 'move', f, old); if (this._txt && this._txt.has(old)) { this._txt.set(f.path, this._txt.get(old)); this._txt.delete(old); } } }));
     this.register(() => { clearTimeout(this._logTimer); this.logSave(); });
     this.updateLogBadge();
@@ -22581,6 +25551,18 @@ Object.assign(FocusFileManagerPlugin.prototype, {
     const max = Math.max(500, Number(this.settings.logMax) || 5000);
     if (log.length > max) log.splice(0, log.length - max);
     this.logSaveSoon();
+  },
+  // 活動紀錄的動作顏色：用 <body> 上的 CSS 變數（--ffm-opc-<動作>），預設顏色寫在 styles.css
+  applyLogColors() {
+    const c = this.settings.logColors || {}, b = document.body, want = new Set();
+    if (!this._logReg) { this._logReg = true; this.register(() => { (this._logVars || []).forEach((k) => document.body.style.removeProperty('--ffm-opc-' + k)); }); }
+    for (const [k, v] of Object.entries(c)) { if (!/^[a-z-]+$/.test(k) || !/^#[0-9a-f]{3,8}$/i.test(String(v))) continue; b.style.setProperty('--ffm-opc-' + k, String(v)); want.add(k); }
+    (this._logVars ? [...this._logVars] : []).forEach((k) => { if (!want.has(k)) b.style.removeProperty('--ffm-opc-' + k); });
+    this._logVars = want;
+  },
+  logExport(outs, fmt) {
+    if (!outs || !outs.length || this.settings.logEnabled === false) return;
+    const f = outs[0]; this.logAdd('export', typeof f === 'string' ? { path: f, extension: '' } : f, null, { dest: fmt + ' · ' + _t("Exported {0} files", outs.length) });
   },
   logSaveSoon() { clearTimeout(this._logTimer); this._logTimer = setTimeout(() => this.logSave(), 4000); },
   snapSaveSoon() { this._snapDirty = true; this.logSaveSoon(); },
@@ -23068,16 +26050,21 @@ async function extDelete(en, rel) {
 // 位置挑選器：庫內資料夾，或「設定 → 外部路徑」裡已添加的路徑。右邊的 ✓ 按鈕會檢查位置是否有效
 function buildLocPicker(plugin, host, o) {
   const s = plugin.settings, vault = plugin.app.vault;
+  host.addClass('ffm-has-loc');
   const wrap = host.createDiv({ cls: 'ffm-loc' });
   const parse = (str) => {
     str = String(str || '').trim();
     const m = str.match(/^ext:([^/\\]+)[/\\]?(.*)$/i);
-    if (m) return { kind: 'ext', id: m[1], sub: m[2] };
+    if (m) {
+      const en0 = (s.externalPaths || []).find((x) => x.id === m[1]);
+      if (en0 && !extIsWeb(en0) && HAS_NODE) { const mr = extMountedRelOf(plugin, en0); if (mr) return { kind: 'vault', sub: m[2] ? mr + '/' + m[2] : mr }; } // 已掛載：顯示成庫內路徑
+      return { kind: 'ext', id: m[1], sub: m[2] };
+    }
     if (/^([A-Za-z]:[\\/]|\\\\)/.test(str)) return { kind: 'abs', sub: str };
     return { kind: 'vault', sub: str };
   };
   const cur = parse(o.value);
-  const exts = (s.externalPaths || []).filter((x) => x.enabled !== false && String(x.path || '').trim());
+  const exts = (s.externalPaths || []).filter((x) => x.enabled !== false && String(x.path || '').trim() && (extIsWeb(x) || !HAS_NODE || !extMountedRelOf(plugin, x)));
   const line = wrap.createDiv({ cls: 'ffm-rule-cond ffm-loc-line' });
   const dd = new obsidian.DropdownComponent(line);
   dd.addOption('vault', _t("Vault"));
@@ -23130,7 +26117,9 @@ function buildLocPicker(plugin, host, o) {
 }
 
 Object.assign(FocusFileManagerPlugin.prototype, {
-  extList() { return (this.settings.externalPaths || []).filter((x) => x.enabled !== false && String(x.path || '').trim()); },
+  extAll() { return (this.settings.externalPaths || []).filter((x) => x.enabled !== false && String(x.path || '').trim()); },
+  // 只有網址（WebDAV）路徑還走獨立的外部路徑區塊；本機／UNC／磁碟機路徑改成掛載到庫內（見 extMount*）
+  extList() { return this.extAll().filter(extIsWeb); },
   hasExternal() { return this.extList().length > 0; },
   async extLoad(en, rel, force) {
     const key = en.id + '::' + rel;
@@ -23140,7 +26129,7 @@ Object.assign(FocusFileManagerPlugin.prototype, {
     this.extBusy.add(key);
     try {
       const items = await EXT_FS.list(en, rel);
-      items.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) : a.isDir ? -1 : 1));
+      items.sort((a, b) => (a.isDir === b.isDir ? collate(a.name, b.name, { numeric: true, sensitivity: 'base' }) : a.isDir ? -1 : 1));
       cache.set(key, { items: en.showHidden ? items : items.filter((x) => !x.name.startsWith('.')) });
     } catch (e) { cache.set(key, { err: e && e.message ? e.message : String(e), items: [] }); }
     this.extBusy.delete(key);
@@ -23174,6 +26163,340 @@ Object.assign(FocusFileManagerPlugin.prototype, {
     } catch (e) { console.error(e); new Notice(_t("Import failed: ") + e.message); }
   },
 });
+/* ==== [BatchCreate+] BEGIN: 本機外部路徑 → 掛載（在庫內建立指向外部資料夾的連結；網址／WebDAV 不受影響）==== */
+const EXT_MOUNT_BASE = 'External';
+const extIsWin = HAS_NODE && typeof process !== 'undefined' && process.platform === 'win32';
+const extMountRel = (en) => String((en && en.mount) || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+const extMountDefaultName = (en) => (String(en.name || '').trim() || String(en.path || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'External').replace(/[\\/:*?"<>|]/g, '-');
+// 比較兩個實際路徑：去掉 Windows 的 \\?\ 前綴、統一斜線、Windows 不分大小寫
+const extMountNorm = (x) => {
+  let s = String(x || '');
+  if (/^\\\\\?\\UNC\\/i.test(s)) s = '\\\\' + s.slice(8); else if (/^\\\\\?\\/.test(s)) s = s.slice(4);
+  s = s.replace(/\\/g, '/').replace(/\/+$/, '');
+  return extIsWin ? s.toLowerCase() : s;
+};
+const extMountBase = (pl) => { try { return String((pl.app.vault.adapter.getBasePath && pl.app.vault.adapter.getBasePath()) || ''); } catch (e) { return ''; } };
+const extRealpathA = (p) => fs.promises.realpath(p);
+// 碰外部資料夾的操作一律設逾時：離線的 NAS／網路磁碟可能要等很久，不能讓設定頁或啟動一直等
+const extWithTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+// 只看庫內的連結本身（本機磁碟、瞬間完成，完全不碰外部資料夾）：none 沒有／linked 連結指向這個路徑／other 連結指向別處／conflict 同名的是真資料夾或檔案／broken 連結讀不出來／desktop 手機版
+// 啟動時和畫面上都用這個，所以外部磁碟離線也不會卡住介面
+function extMountQuick(pl, en) {
+  if (!HAS_NODE) return { state: 'desktop' };
+  const rel = extMountRel(en), base = extMountBase(pl);
+  if (!rel || !base) return { state: 'none' };
+  const full = nodePath.join(base, rel);
+  let st;
+  try { st = fs.lstatSync(full); } catch (e) { return { state: 'none', full }; }
+  if (!st.isSymbolicLink()) return { state: 'conflict', full };
+  let tgt;
+  try { tgt = fs.readlinkSync(full); } catch (e) { return { state: 'broken', full }; }
+  return { state: extMountNorm(tgt) === extMountNorm(en.path) ? 'linked' : 'other', full };
+}
+// 完整檢查：實際解析連結，確認外部資料夾現在連得到（broken = 連結在、但外部資料夾連不到）。非同步＋逾時，只在使用者按「重新檢查」時用
+async function extMountInspectAsync(pl, en) {
+  const q = extMountQuick(pl, en);
+  if (q.state !== 'linked' && q.state !== 'other') return q;
+  let a, b;
+  try { a = await extWithTimeout(extRealpathA(q.full), 6000); } catch (e) { return { state: 'broken', full: q.full }; }
+  try { b = await extWithTimeout(extRealpathA(String(en.path || '').trim()), 6000); } catch (e) { return { state: 'broken', full: q.full }; }
+  return { state: extMountNorm(a) === extMountNorm(b) ? 'linked' : 'other', full: q.full };
+}
+const extMountedRelOf = (pl, en) => (extMountQuick(pl, en).state === 'linked' ? extMountRel(en) : '');
+function extMountStateText(en, st) {
+  switch (st.state) {
+    case 'linked': return _t("Mounted as {0}", extMountRel(en));
+    case 'broken': return _t("Linked, but the external folder cannot be reached right now (drive or network offline?)");
+    case 'other': return _t("This name already links to a different folder");
+    case 'conflict': return _t("A real folder or file with this name already exists in the vault");
+    case 'desktop': return _t("Local paths need the desktop app");
+    default: return _t("Not mounted");
+  }
+}
+// 只移除「連結」本身，絕不遞迴刪除；同名的是真資料夾時什麼都不動
+function extMountRemove(pl, en) {
+  const r = extMountQuick(pl, en);
+  if (r.state === 'none' || r.state === 'desktop') return { ok: true };
+  if (r.state === 'conflict') return { ok: false, msg: _t("This is a real folder, not a link. Nothing was removed") };
+  try { fs.unlinkSync(r.full); } catch (e) { try { fs.rmdirSync(r.full); } catch (e2) { return { ok: false, msg: e2.message }; } }
+  return { ok: true };
+}
+async function extMountCreate(pl, en) {
+  if (!HAS_NODE) return { ok: false, msg: _t("Local paths need the desktop app") };
+  const base = extMountBase(pl);
+  if (!base) return { ok: false, msg: _t("Cannot find the vault folder on disk") };
+  const target = String(en.path || '').trim();
+  let ts;
+  try { ts = await extWithTimeout(fs.promises.stat(target), 8000); } catch (e) { return { ok: false, msg: _t("Folder not reachable: {0}", e.message) }; }
+  if (!ts.isDirectory()) return { ok: false, msg: _t("The path is not a folder") };
+  try {
+    const [t0, b0] = await Promise.all([extWithTimeout(extRealpathA(target), 8000), extRealpathA(base)]);
+    const rt = extMountNorm(t0), rb = extMountNorm(b0);
+    if (rt === rb || rt.startsWith(rb + '/') || rb.startsWith(rt + '/')) return { ok: false, msg: _t("A folder that contains the vault, or lives inside it, cannot be mounted") };
+  } catch (e) { return { ok: false, msg: e.message }; }
+  const exists = (r) => { try { fs.lstatSync(nodePath.join(base, r)); return true; } catch (e) { return false; } };
+  let rel = extMountRel(en);
+  if (rel) {
+    const cur = extMountQuick(pl, Object.assign({}, en, { mount: rel }));
+    if (cur.state === 'linked') return { ok: true, rel, already: true };
+    if (cur.state === 'conflict') return { ok: false, msg: _t("A real folder or file with this name already exists in the vault") };
+    if (cur.state === 'other' || cur.state === 'broken') return { ok: false, msg: _t("This name already links to a different folder") };
+  } else {
+    rel = EXT_MOUNT_BASE + '/' + extMountDefaultName(en);
+    let cand = rel, n = 1;
+    while (exists(cand)) cand = rel + ' ' + (++n);
+    rel = cand;
+  }
+  const full = nodePath.join(base, rel);
+  try { fs.mkdirSync(nodePath.dirname(full), { recursive: true }); } catch (e) { return { ok: false, msg: _t("Could not create the link: {0}", e.message) }; }
+  // Windows 先用 junction（不需要管理員權限，但只能指向本機磁碟），不行再試符號連結；其它系統用符號連結
+  let lastErr = null;
+  for (const type of extIsWin ? ['junction', 'dir'] : ['dir']) {
+    try {
+      fs.symlinkSync(target, full, type);
+      lastErr = null;
+      try {
+        const [x, y] = await Promise.all([extWithTimeout(extRealpathA(full), 8000), extWithTimeout(extRealpathA(target), 8000)]);
+        if (extMountNorm(x) === extMountNorm(y)) break;
+        lastErr = new Error(_t("The link was created but cannot be used"));
+      } catch (e) { lastErr = e; }
+      try { fs.unlinkSync(full); } catch (e) { try { fs.rmdirSync(full); } catch (e2) { /* ignore */ } }
+    } catch (e) { lastErr = e; }
+  }
+  if (lastErr) return { ok: false, msg: _t("Could not create the link: {0}", lastErr.message) + (extIsWin ? ' ' + _t("(On Windows, network paths need Developer Mode or administrator rights to create a link)") : '') };
+  en.mount = rel;
+  return { ok: true, rel };
+}
+Object.assign(FocusFileManagerPlugin.prototype, {
+  extLocals() { return (this.settings.externalPaths || []).filter((x) => String(x.path || '').trim() && !extIsWeb(x)); },
+  extMountEntryAt(path) { return this.extLocals().find((en) => extMountRel(en) && extMountRel(en) === path) || null; },
+  // 這個路徑本身是掛載點，或是裡面含有掛載點的上層資料夾
+  extMountWithin(path) { return this.extLocals().find((en) => { const r = extMountRel(en); return r && (r === path || r.startsWith(path + '/')); }) || null; },
+  // 讓所有本機外部路徑和連結同步：開啟的 → 建立連結；關閉的 → 移除連結（只移除連結本身）。一次只跑一個（排隊），回傳 Promise
+  extMountSyncAll(manual) {
+    const run = () => this.extMountSyncRun(manual);
+    this._mountQ = (this._mountQ || Promise.resolve()).then(run, run);
+    return this._mountQ;
+  },
+  async extMountSyncRun(manual) {
+    if (!HAS_NODE) return;
+    try {
+      const made = [], bad = [];
+      for (const en of this.extLocals()) {
+        const name = en.name || en.path, st = manual ? await extMountInspectAsync(this, en) : extMountQuick(this, en);
+        if (en.enabled === false) { if (st.state === 'linked' || st.state === 'broken' || st.state === 'other') extMountRemove(this, en); continue; }
+        if (st.state === 'linked') continue;
+        if (st.state === 'broken') { if (manual) bad.push(name + ': ' + extMountStateText(en, st)); continue; } // 離線的磁碟：不要動它
+        if (st.state === 'other' || st.state === 'conflict') { bad.push(name + ': ' + extMountStateText(en, st)); continue; }
+        const r = await extMountCreate(this, en);
+        if (r.ok) made.push(r.rel); else bad.push(name + ': ' + r.msg);
+      }
+      if (made.length) { this.saveSoon(); new Notice(made.length === 1 ? _t("Mounted \"{0}\" in the vault. If it does not appear right away, wait a moment or reload Obsidian", made[0]) : _t("Mounted {0} external folders in the vault", made.length), 6000); }
+      if (bad.length) new Notice(bad.join('\n'), 10000);
+      else if (manual && !made.length) new Notice(_t("All mounts are in place"));
+      this.refreshAll();
+    } catch (e) { console.error(e); }
+  },
+  extUnmountConfirm(en) {
+    new ConfirmModal(this.app, _t("Remove the link \"{0}\" from the vault and turn this external path off? The files in the external folder are not touched", extMountRel(en)), async () => {
+      const r = extMountRemove(this, en);
+      if (!r.ok) { new Notice(r.msg); return; }
+      en.enabled = false; await this.saveSettings(); this.refreshAll(); new Notice(_t("Unmounted"));
+    }).open();
+  },
+  extMountOnRename(file, oldPath) {
+    for (const en of this.extLocals()) {
+      const r = extMountRel(en);
+      if (!r) continue;
+      if (r === oldPath) en.mount = file.path; else if (r.startsWith(oldPath + '/')) en.mount = file.path + r.slice(oldPath.length); else continue;
+      this.saveSoon();
+    }
+  },
+  // 防呆：掛載的資料夾（或含有它的上層資料夾）不能在庫內被整個刪除，否則 Obsidian 會順著連結把外部的真實檔案刪掉
+  installMountGuard() {
+    const pl = this, warn = (f) => new Notice(_t("\"{0}\" is, or contains, a linked external folder: deleting it would delete the real files. Use \"Unmount external folder\" first", f.name || f.path), 8000);
+    const wrap = (obj, name) => {
+      const orig = obj && obj[name];
+      if (typeof orig !== 'function') return;
+      const w = function (file, ...rest) {
+        try { if (file && typeof file.path === 'string' && pl.extMountWithin(file.path)) { warn(file); return Promise.resolve(); } } catch (e) { /* fall through */ }
+        return orig.call(this, file, ...rest);
+      };
+      obj[name] = w;
+      pl.register(() => { if (obj[name] === w) obj[name] = orig; });
+    };
+    wrap(this.app.fileManager, 'trashFile');
+    wrap(this.app.vault, 'trash');
+    wrap(this.app.vault, 'delete');
+  },
+});
+/* ==== [BatchCreate+] END external folder mount ==== */
+
+/* ==== 外部路徑：寫入操作（新增／編輯／重新命名／移動／複製／刪除）==== */
+Object.assign(EXT_FS, {
+  async _dav(en, method, rel, isDir, extra) {
+    const r = await obsidian.requestUrl(Object.assign({ url: extWebUrl(en, rel, isDir), method, throw: false, headers: Object.assign({}, await extAuth(en), (extra && extra.headers) || {}) }, extra && extra.body !== undefined ? { body: extra.body } : {}));
+    if (r.status >= 400) throw new Error('HTTP ' + r.status + (r.text ? ' ' + String(r.text).slice(0, 80) : ''));
+    return r;
+  },
+  async exists(en, rel) {
+    if (!rel) return true;
+    try {
+      if (extIsWeb(en)) { const r = await obsidian.requestUrl({ url: extWebUrl(en, rel, false), method: 'PROPFIND', throw: false, headers: Object.assign({ Depth: '0' }, await extAuth(en)) }); return r.status < 400; }
+      await fs.promises.access(nodePath.join(en.path, rel)); return true;
+    } catch (e) { return false; }
+  },
+  async writeBinary(en, rel, buf, o) { // o.create：新增檔案（需要「寫入」權限）；否則是覆寫（需要「修改」權限）
+    extNeed(en, o && o.create ? 'write' : 'modify');
+    if (extIsWeb(en)) { await EXT_FS._dav(en, 'PUT', rel, false, { body: buf, headers: { 'Content-Type': 'application/octet-stream' } }); return; }
+    if (!HAS_NODE) throw new Error(_t("Local paths need the desktop app"));
+    const p = nodePath.join(en.path, rel); await fs.promises.mkdir(nodePath.dirname(p), { recursive: true });
+    await fs.promises.writeFile(p, Buffer.from(buf));
+  },
+  async writeText(en, rel, text, o) { const u = new TextEncoder().encode(text); return EXT_FS.writeBinary(en, rel, u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength), o); },
+  async mkdir(en, rel) {
+    extNeed(en, 'write');
+    if (extIsWeb(en)) { await EXT_FS._dav(en, 'MKCOL', rel, true); return; }
+    if (!HAS_NODE) throw new Error(_t("Local paths need the desktop app"));
+    await fs.promises.mkdir(nodePath.join(en.path, rel), { recursive: true });
+  },
+  async remove(en, rel) {
+    extNeed(en, 'delete'); if (!rel) throw new Error('refusing to delete the root');
+    if (extIsWeb(en)) { await EXT_FS._dav(en, 'DELETE', rel, false); return; }
+    if (!HAS_NODE) throw new Error(_t("Local paths need the desktop app"));
+    await fs.promises.rm(nodePath.join(en.path, rel), { recursive: true, force: true });
+  },
+  async rename(en, from, to) { // 同一個外部路徑內改名／移動
+    extNeed(en, 'modify');
+    if (await EXT_FS.exists(en, to)) throw new Error(_t("The target already exists: {0}", to));
+    if (extIsWeb(en)) { await EXT_FS._dav(en, 'MOVE', from, false, { headers: { Destination: extWebUrl(en, to, false), Overwrite: 'F' } }); return; }
+    if (!HAS_NODE) throw new Error(_t("Local paths need the desktop app"));
+    const t = nodePath.join(en.path, to); await fs.promises.mkdir(nodePath.dirname(t), { recursive: true }); await fs.promises.rename(nodePath.join(en.path, from), t);
+  },
+  async uniqueRel(en, dirRel, name) {
+    const m = String(name).match(/^(.*?)(\.[^.]+)?$/), base = m[1], ext = m[2] || '';
+    for (let i = 1; i < 1000; i++) { const nm = i === 1 ? name : base + ' ' + i + ext, rel = dirRel ? dirRel + '/' + nm : nm; if (!(await EXT_FS.exists(en, rel))) return rel; }
+    throw new Error('no free name');
+  },
+});
+const extBaseName = (rel) => String(rel).split('/').pop();
+const extDirOf = (rel) => String(rel).split('/').slice(0, -1).join('/');
+// ---- 位置描述：{ kind:'vault', path } 或 { kind:'ext', en, rel } ----
+const LOC = {
+  label: (l) => (l.kind === 'vault' ? (l.path || _t("Vault")) : (l.en.name || l.en.path) + ': /' + l.rel),
+  async list(l) {
+    if (l.kind === 'vault') { const f = l.path ? l.vault.getAbstractFileByPath(l.path) : l.vault.getRoot(); return f instanceof TFolder ? f.children.map((c) => ({ name: c.name, isDir: c instanceof TFolder })) : []; }
+    return (await EXT_FS.list(l.en, l.rel)).map((x) => ({ name: x.name, isDir: x.isDir }));
+  },
+  child: (l, name) => (l.kind === 'vault' ? { kind: 'vault', vault: l.vault, path: joinPath(l.path, name) } : { kind: 'ext', en: l.en, rel: l.rel ? l.rel + '/' + name : name }),
+  async read(l) { return l.kind === 'vault' ? l.vault.readBinary(l.vault.getAbstractFileByPath(l.path)) : EXT_FS.readBinary(l.en, l.rel); },
+  async mkdir(l) { if (l.kind === 'vault') await ensureFolderPath(l.vault, l.path); else await EXT_FS.mkdir(l.en, l.rel); },
+  // 在資料夾 dir 底下寫入 name，名稱重複時自動加編號；回傳實際位置
+  async put(dir, name, buf) {
+    if (dir.kind === 'vault') { const p = unusedPath(dir.vault, joinPath(dir.path, name)); await dir.vault.createBinary(p, buf); return { kind: 'vault', vault: dir.vault, path: p }; }
+    const rel = await EXT_FS.uniqueRel(dir.en, dir.rel, name); await EXT_FS.writeBinary(dir.en, rel, buf, { create: true }); return { kind: 'ext', en: dir.en, rel };
+  },
+  async putDir(dir, name) {
+    if (dir.kind === 'vault') { const p = unusedPath(dir.vault, joinPath(dir.path, name)); await ensureFolderPath(dir.vault, p); return { kind: 'vault', vault: dir.vault, path: p }; }
+    const rel = await EXT_FS.uniqueRel(dir.en, dir.rel, name); await EXT_FS.mkdir(dir.en, rel); return { kind: 'ext', en: dir.en, rel };
+  },
+  async remove(l, app) { if (l.kind === 'vault') { const f = l.vault.getAbstractFileByPath(l.path); if (f) await app.fileManager.trashFile(f); } else await EXT_FS.remove(l.en, l.rel); },
+  canWrite: (l) => l.kind === 'vault' || extAllowed(l.en, 'write'),
+  canDelete: (l) => l.kind === 'vault' || extAllowed(l.en, 'delete'),
+  canRead: (l) => l.kind === 'vault' || extAllowed(l.en, 'read'),
+};
+Object.assign(FocusFileManagerPlugin.prototype, {
+  // 把一批來源（檔案或資料夾）複製／移動到目的資料夾；大量時用進度視窗，分段執行並可暫停取消
+  async locTransfer(sources, dest, move) {
+    for (const s of sources) if (!LOC.canRead(s.loc)) { new Notice(_t("Not allowed on this external path: {0}", _t("Read"))); return; }
+    if (!LOC.canWrite(dest)) { new Notice(_t("Not allowed on this external path: {0}", _t("Write"))); return; }
+    if (move && sources.some((s) => !LOC.canDelete(s.loc))) { new Notice(_t("Not allowed on this external path: {0}", _t("Delete"))); return; }
+    const jobs = []; // 先展開成檔案清單
+    const prog = new FFMProgressModal(this.app, this, move ? _t("Moving") : _t("Copying"), 0); prog.open();
+    const y = makeYielder(); let cancelled = false, failed = 0;
+    const plan = async (loc, isDir, dstDir, top) => {
+      await y(); if (prog.cancelled) throw new FFMExportCancel();
+      if (isDir) { const made = { loc: null, dir: dstDir, name: extBaseName(top ? loc.name : (loc.kind === 'vault' ? loc.path : loc.rel)), mk: true }; made.src = loc; jobs.push(made); const idx = jobs.length - 1;
+        const kids = await LOC.list(loc); for (const k of kids) { if (k.name.startsWith('.') && loc.kind === 'ext') continue; await plan(LOC.child(loc, k.name), k.isDir, idx, false); } }
+      else jobs.push({ src: loc, dir: dstDir, name: extBaseName(loc.kind === 'vault' ? loc.path : loc.rel) });
+    };
+    try {
+      for (const s of sources) await plan(s.loc, s.isDir, -1, true);
+      prog.setTotal(jobs.length);
+      const made = new Map(); // job index → 實際建立的資料夾位置
+      for (let i = 0; i < jobs.length; i++) {
+        const j = jobs[i]; await prog.next(j.name);
+        try {
+          const dloc = j.dir === -1 ? dest : made.get(j.dir);
+          if (!dloc) continue;
+          if (j.mk) made.set(i, await LOC.putDir(dloc, j.name));
+          else { const out = await LOC.put(dloc, j.name, await LOC.read(j.src)); prog.addOut(out.kind === 'vault' ? out.path : null); }
+        } catch (e) { console.error(e); failed++; }
+        await yieldUi();
+      }
+      if (move && !failed) for (const s of sources) { try { await LOC.remove(s.loc, this.app); } catch (e) { console.error(e); failed++; } }
+    } catch (e) { if (e && e.ffmCancel) cancelled = true; else { console.error(e); failed++; new Notice(String(e.message || e)); } }
+    prog.finish({ state: cancelled ? 'cancelled' : failed ? 'failed' : 'done', text: (cancelled ? _t("Cancelled") : _t("Done")) + (failed ? ' · ' + _t("{0} failed", failed) : '') + ' → ' + LOC.label(dest) });
+    this.extList().forEach((en) => this.extRefresh(en)); this.refreshAll();
+  },
+  extPick(title, opts, cb) { new FFMLocPickModal(this.app, this, title, opts || {}, cb).open(); },
+  extNewItem(en, dirRel, kind) {
+    const title = kind === 'folder' ? _t("New folder") : kind === 'md' ? _t("New note") : _t("New file");
+    new TextPromptModal(this.app, title, kind === 'md' ? _t("Untitled") : '', async (v) => {
+      try {
+        let name = v.replace(/[\\/:*?"<>|]/g, '-'); if (kind === 'md' && !/\.(md|markdown)$/i.test(name)) name += '.md';
+        const rel = await EXT_FS.uniqueRel(en, dirRel, name);
+        if (kind === 'folder') await EXT_FS.mkdir(en, rel); else await EXT_FS.writeText(en, rel, '', { create: true });
+        this.extRefresh(en); this.settings.extExpanded[en.id + '::' + dirRel] = true; this.saveSoon(); this.extLoad(en, dirRel, true);
+        if (kind !== 'folder') this.extOpen(en, rel, undefined, true).catch(() => {});
+      } catch (e) { new Notice(_t("Failed: {0}", e.message || e)); }
+    }).open();
+  },
+  extRenameItem(en, rel) {
+    new TextPromptModal(this.app, _t("Rename"), extBaseName(rel), async (v) => {
+      try { const to = (extDirOf(rel) ? extDirOf(rel) + '/' : '') + v.replace(/[\\/:*?"<>|]/g, '-'); if (to !== rel) await EXT_FS.rename(en, rel, to); this.extRefresh(en); } catch (e) { new Notice(_t("Failed: {0}", e.message || e)); }
+    }).open();
+  },
+  extDeleteItem(en, rel) {
+    new ConfirmModal(this.app, _t("Delete \"{0}\" permanently from the external path? This cannot be undone", extBaseName(rel)), async () => {
+      try { await EXT_FS.remove(en, rel); this.extRefresh(en); new Notice(_t("Deleted")); } catch (e) { new Notice(_t("Failed: {0}", e.message || e)); }
+    }).open();
+  },
+  extTransferItem(en, rel, isDir, move) {
+    const src = { loc: { kind: 'ext', en, rel, name: extBaseName(rel) }, isDir };
+    this.extPick(move ? _t("Move to…") : _t("Copy to…"), { vault: true, ext: true }, (dest) => this.locTransfer([src], dest, move));
+  },
+  // 從庫內檔案／資料夾送到外部路徑
+  vaultToExternal(files, move) {
+    const vault = this.app.vault, srcs = files.map((f) => ({ loc: { kind: 'vault', vault, path: f.path, name: f.name }, isDir: f instanceof TFolder }));
+    this.extPick(move ? _t("Move to an external path…") : _t("Copy to an external path…"), { vault: false, ext: true }, (dest) => this.locTransfer(srcs, dest, move));
+  },
+});
+class FFMLocPickModal extends Modal {
+  constructor(app, plugin, title, opts, cb) { super(app); this.plugin = plugin; this.ttl = title; this.o = opts; this.cb = cb; this.cur = null; }
+  onOpen() { this.modalEl.addClass('ffm-rule-modal'); makeFloatingModal(this, this.plugin, 'locpick'); this.titleEl.setText(this.ttl); this.render(); }
+  onClose() { this.contentEl.empty(); }
+  async render() {
+    const el = this.contentEl, p = this.plugin; el.empty();
+    const bar = el.createDiv({ cls: 'ffm-pick-bar' }); bar.createSpan({ cls: 'ffm-pick-path', text: this.cur ? LOC.label(this.cur) : _t("Choose a location") });
+    const list = el.createDiv({ cls: 'ffm-pick-list' });
+    const row = (icon, text, fn, dim) => { const r = list.createDiv({ cls: 'ffm-pick-row' + (dim ? ' is-dim' : '') }); setIcon(r.createSpan({ cls: 'ffm-pick-ic' }), icon); r.createSpan({ text }); if (!dim) r.onclick = fn; return r; };
+    if (!this.cur) {
+      if (this.o.vault) row('vault', _t("Vault"), () => { this.cur = { kind: 'vault', vault: this.app.vault, path: '' }; this.render(); });
+      if (this.o.ext) p.extList().forEach((en) => row('hard-drive', (en.name || en.path) + (extAllowed(en, 'write') ? '' : ' · ' + _t("writing not allowed")), () => { this.cur = { kind: 'ext', en, rel: '' }; this.render(); }, !extAllowed(en, 'write') && !this.o.readOk));
+    } else {
+      const up = () => { const c = this.cur; if (c.kind === 'vault') this.cur = c.path ? { kind: 'vault', vault: c.vault, path: c.path.split('/').slice(0, -1).join('/') } : null; else this.cur = c.rel ? { kind: 'ext', en: c.en, rel: extDirOf(c.rel) } : null; this.render(); };
+      row('corner-left-up', '..', up);
+      try { const items = (await LOC.list(this.cur)).filter((x) => x.isDir && !x.name.startsWith('.')).sort((a, b) => collate(a.name, b.name, { numeric: true })); items.forEach((x) => row('folder', x.name, () => { this.cur = LOC.child(this.cur, x.name); this.render(); })); if (!items.length) list.createDiv({ cls: 'ffm-ext-note', text: _t("(no sub-folders)") }); }
+      catch (e) { list.createDiv({ cls: 'ffm-ext-note is-error', text: String(e.message || e) }); }
+    }
+    const foot = el.createDiv({ cls: 'ffm-re-foot' });
+    const s = new Setting(foot);
+    s.addButton((b) => b.setButtonText(_t("New folder")).setDisabled(!this.cur || !LOC.canWrite(this.cur)).onClick(() => new TextPromptModal(this.app, _t("New folder"), '', async (v) => { try { const c = LOC.child(this.cur, v); await LOC.mkdir(c); this.render(); } catch (e) { new Notice(String(e.message || e)); } }).open()));
+    s.addButton((b) => b.setButtonText(_t("Cancel")).onClick(() => this.close()));
+    s.addButton((b) => b.setButtonText(_t("Select this folder")).setCta().setDisabled(!this.cur || !LOC.canWrite(this.cur)).onClick(() => { const c = this.cur; this.close(); this.cb(c); }));
+  }
+}
 class ExtImportModal extends Modal {
   constructor(app, plugin, en, rel, isDir) { super(app); this.plugin = plugin; this.en = en; this.rel = rel; this.isDir = isDir; }
   onOpen() {
@@ -23231,7 +26554,7 @@ Object.assign(Pane.prototype, {
     if (isRoot) dst.push(en.path);
     else if (!isDir) {
       if (s.show.extension && dot > 0) (layout === 'below' ? belowM : inlineM).push(layout === 'below' ? meta.name.slice(dot) : meta.name.slice(dot + 1));
-      if (s.show.ctime && meta.mtime) dst.push(fmtDate(meta.mtime));
+      if ((s.show.ctime || s.show.mtime) && meta.mtime) dst.push(fmtDate(meta.mtime));
       if (s.show.size && meta.size) dst.push(p.fmtSize(meta.size));
     } else {
       const cc = (p.extCache || new Map()).get(key);
@@ -23271,6 +26594,21 @@ Object.assign(Pane.prototype, {
       m.addItem((i) => i.setTitle(_t("Copy path")).setIcon('link').onClick(() => { navigator.clipboard.writeText(EXT_FS.fullPath(en, rel)); new Notice(_t("Copied")); }));
       m.addItem((i) => i.setTitle(_t("Import into the vault…")).setIcon('download').onClick(() => new ExtImportModal(p.app, p, en, rel, isDir).open()));
       if (isDir) m.addItem((i) => i.setTitle(_t("Refresh")).setIcon('refresh-cw').onClick(() => { p.extRefresh(en); p.extLoad(en, rel, true); }));
+      const cW = extAllowed(en, 'write'), cM = extAllowed(en, 'modify'), cD = extAllowed(en, 'delete'), vk = isDir ? '' : extViewKind(meta.name);
+      if (isDir && cW) {
+        m.addSeparator();
+        m.addItem((i) => i.setTitle(_t("New note")).setIcon('file-plus').onClick(() => p.extNewItem(en, rel, 'md')));
+        m.addItem((i) => i.setTitle(_t("New file")).setIcon('file').onClick(() => p.extNewItem(en, rel, 'file')));
+        m.addItem((i) => i.setTitle(_t("New folder")).setIcon('folder-plus').onClick(() => p.extNewItem(en, rel, 'folder')));
+      }
+      if (!isDir && cM && (vk === 'md' || vk === 'text')) m.addItem((i) => i.setTitle(_t("Edit")).setIcon('pencil').onClick(() => p.extOpen(en, rel, undefined, true).catch((er) => new Notice(_t("Open failed: ") + er.message))));
+      if (!isRoot) {
+        m.addSeparator();
+        if (cM) m.addItem((i) => i.setTitle(_t("Rename")).setIcon('text-cursor-input').onClick(() => p.extRenameItem(en, rel)));
+        if (cD) m.addItem((i) => i.setTitle(_t("Move to…")).setIcon('folder-input').onClick(() => p.extTransferItem(en, rel, isDir, true)));
+        m.addItem((i) => i.setTitle(_t("Copy to…")).setIcon('copy').onClick(() => p.extTransferItem(en, rel, isDir, false)));
+        if (cD) m.addItem((i) => i.setTitle(_t("Delete")).setIcon('trash').onClick(() => p.extDeleteItem(en, rel)));
+      }
       m.showAtMouseEvent(e);
     });
     // 讓外部檔案也能拖到筆記裡（自動產生連結）
@@ -23315,70 +26653,20 @@ Object.assign(Pane.prototype, {
 Object.assign(FFMSettingTab.prototype, {
   renderExternalSettings(el) {
     const p = this.plugin, s = p.settings;
-    const save = async () => { await p.saveSettings(); p.refreshAll(); };
-    new Setting(el).setName(_t("External paths")).setDesc(_t("Show folders outside the vault in the file manager (read-only). Local / UNC / mapped drives need the desktop app; WebDAV (NAS, Nextcloud, cloud drives that offer WebDAV) also works on mobile. Choose per account how the password is kept (plain text, encrypted or asked every time)"))
+    const save = async () => { await p.saveSettings(); p.extMountSyncAll(false); p.refreshAll(); };
+    new Setting(el).setName(_t("External paths")).setDesc(_t("Show folders outside the vault. Local / UNC / mapped-drive folders are mounted inside the vault as a link (External/…), so they behave like normal vault folders: move, edit, rename and search all work. WebDAV / URL paths stay in the separate External paths section and also work on mobile. Choose per account how the password is kept (plain text, encrypted or asked every time)"))
+      .addButton((b) => b.setButtonText(_t("Check mounts")).onClick(() => { p.extMountSyncAll(true).then(() => this.display()); }))
       .addButton((b) => b.setButtonText(_t("Add external path")).setCta().onClick(async () => { (s.externalPaths || (s.externalPaths = [])).push({ id: uid(), enabled: true, name: '', type: 'folder', path: '', user: '', pass: '', icon: '' }); await save(); this.display(); }));
+    const rlist = el.createDiv({ cls: 'ffm-rs-list' });
+    if (!(s.externalPaths || []).length) rlist.createDiv({ cls: 'ffm-rs-empty', text: _t("No external paths yet. Press \"Add external path\" to add one") });
     (s.externalPaths || []).forEach((en, i) => {
-      const card = el.createDiv({ cls: 'ffm-preset-card ffm-ext-card' });
       const mv = (d) => async () => { const j = i + d; if (j < 0 || j >= s.externalPaths.length) return; const [x] = s.externalPaths.splice(i, 1); s.externalPaths.splice(j, 0, x); await save(); this.display(); };
-      new Setting(card).setName('#' + (i + 1))
-        .addToggle((t2) => t2.setValue(en.enabled !== false).onChange(async (v) => { en.enabled = v; await save(); }))
-        .addText((t2) => t2.setPlaceholder(_t("Display name")).setValue(en.name || '').onChange(async (v) => { en.name = v; await save(); }))
-        .addDropdown((d) => { EXT_TYPES.forEach(([k, l]) => d.addOption(k, _t(l))); d.setValue(en.type || 'folder').onChange(async (v) => { en.type = v; await save(); this.display(); }); })
-        .addExtraButton((b) => b.setIcon('arrow-up').onClick(mv(-1))).addExtraButton((b) => b.setIcon('arrow-down').onClick(mv(1)))
-        .addExtraButton((b) => b.setIcon('trash').setTooltip(_t("Remove")).onClick(async () => { s.externalPaths.splice(i, 1); await save(); this.display(); }));
-      const ps = new Setting(card).setName(_t("Path or URL")).setDesc(_t("e.g. D:\\Docs, \\\\192.168.1.5\\share, /mnt/nas, https://dav.example.com/remote.php/dav/files/me"));
-      ps.settingEl.addClass('ffm-wide-setting');
-      ps.addText((t2) => { t2.setPlaceholder(_t("Folder path or WebDAV URL")).setValue(en.path || '').onChange(async (v) => { en.path = v.trim(); await save(); }); t2.inputEl.style.width = '100%'; });
-      {
-        const det = new Setting(card).setName(_t("Detected permissions")).setDesc(_t("What this path actually allows, read when this page opens. Lit = allowed, dim = denied, dashed = cannot be determined"));
-        const pr = permIcons(det.controlEl, en, {});
-        det.addExtraButton((b) => b.setIcon('refresh-cw').setTooltip(_t("Check again")).onClick(() => pr.refresh(true)));
-        const al = new Setting(card).setName(_t("Allowed operations")).setDesc(_t("What this plugin may do on this path. Turn off Modify / Write / Delete to avoid accidental edits or deletions"));
-        EXT_PERMS.forEach(([k, ic, lb]) => {
-          const g = al.controlEl.createDiv({ cls: 'ffm-perm-tog' });
-          const ico = g.createSpan({ cls: 'ffm-perm-ic is-on' }); setIcon(ico, ic); ico.setAttr('aria-label', _t(lb));
-          g.createSpan({ cls: 'ffm-perm-lb', text: _t(lb) });
-          new obsidian.ToggleComponent(g).setValue(extAllowed(en, k)).onChange(async (v) => { if (!en.allow) en.allow = { read: true, modify: true, write: true, delete: true }; en.allow[k] = v; await save(); });
-        });
-        al.addExtraButton((b) => b.setIcon('lock').setTooltip(_t("Read only")).onClick(async () => { en.allow = { read: true, modify: false, write: false, delete: false }; await save(); this.display(); }));
-        al.addExtraButton((b) => b.setIcon('unlock').setTooltip(_t("Allow everything")).onClick(async () => { en.allow = { read: true, modify: true, write: true, delete: true }; await save(); this.display(); }));
-      }
-      if (extIsWeb(en) || en.type === 'webdav' || en.type === 'cloud') {
-        const mode = extPassMode(en);
-        const acc = new Setting(card).setName(_t("Account")).setDesc(_t("Leave empty if the server needs no login"))
-          .addText((t2) => t2.setPlaceholder(_t("Username")).setValue(en.user || '').onChange(async (v) => { en.user = v; extPassForget(en); await save(); }));
-        if (mode !== 'prompt') acc.addText((t2) => {
-          t2.inputEl.type = 'password'; t2.setPlaceholder(_t("Password"));
-          if (mode === 'plain') t2.setValue(en.pass || '');
-          else if (en.passEnc) passDecrypt(p.app, en.passEnc).then((v) => { if (v !== null) t2.setValue(v); else t2.setPlaceholder(_t("Cannot be decrypted on this device. Enter the password again")); });
-          t2.onChange(async (v) => {
-            extPassForget(en);
-            if (extPassMode(en) === 'plain') en.pass = v; else en.passEnc = v ? await passEncrypt(p.app, v) : '';
-            await save();
-          });
-        });
-        new Setting(card).setName(_t("Password storage")).setDesc(_t("Plain text: kept as-is in the plugin data. Encrypted: kept encrypted; the key stays on this device only (not in the vault or in synced files), so other devices ask again. Ask every time: never saved; asked on first use and remembered in memory until Obsidian restarts"))
-          .addDropdown((d) => {
-            d.addOption('plain', _t("Plain text in the plugin data")).addOption('encrypted', _t("Encrypted")).addOption('prompt', _t("Ask every time"));
-            d.setValue(mode).onChange(async (v) => {
-              const old = extPassMode(en);
-              let cur = '';
-              if (old === 'plain') cur = en.pass || ''; else if (old === 'encrypted') cur = (await passDecrypt(p.app, en.passEnc || '')) || '';
-              en.passMode = v; delete en.pass; delete en.passEnc; extPassForget(en);
-              if (v === 'plain') en.pass = cur; else if (v === 'encrypted' && cur) en.passEnc = await passEncrypt(p.app, cur);
-              await save(); this.display();
-            });
-          });
-      }
-      let iconPrev;
-      const ics = new Setting(card).setName(_t("Icon")).setDesc(_t("Empty = automatic icon by type"));
-      ics.addText((t2) => t2.setPlaceholder(_t("Icon name / emoji")).setValue(en.icon || '').onChange(async (v) => { en.icon = v.trim(); p.setAnyIcon(iconPrev, extIconOf(en)); await save(); }));
-      iconPrev = ics.controlEl.createSpan({ cls: 'ffm-mark-preview' }); p.setAnyIcon(iconPrev, extIconOf(en));
-      ics.addExtraButton((b) => b.setIcon('layout-grid').setTooltip(_t("Choose icon")).onClick(() => new IconPickerModal(this.app, p, en.icon || '', async (v) => { en.icon = v; await save(); this.display(); }).open()));
-      ics.addButton((b) => b.setButtonText(_t("Test connection")).onClick(async () => {
-        try { const items = await EXT_FS.list(en, ''); new Notice(_t("Connected: {0} items found", items.length)); } catch (e) { new Notice(_t("Connection failed: ") + e.message); }
-      }));
+      const tl = (EXT_TYPES.find((x) => x[0] === (en.type || 'folder')) || EXT_TYPES[0])[1];
+      const ops = EXT_PERMS.filter(([k]) => extAllowed(en, k)).map(([k, ic, lb]) => _t(lb)).join(' / ') || _t("None");
+      ruleSummaryCard(rlist, { r: en, no: i + 1, name: en.name || en.path || '', badge: _t(tl), save, onEdit: () => new FFMExtModal(this.app, this, i).open(), onUp: mv(-1), onDown: mv(1),
+        onCopy: async () => { const c = JSON.parse(JSON.stringify(en)); c.id = uid(); c.name = (en.name || '') + ' 2'; c.mount = ''; s.externalPaths.splice(i + 1, 0, c); await save(); this.display(); },
+        onDel: async () => { if (!extIsWeb(en)) extMountRemove(p, en); s.externalPaths.splice(i, 1); await save(); this.display(); },
+        rows: [[_t("Path or URL"), en.path || _t("(not set)")], extIsWeb(en) ? [_t("Allowed operations"), ops] : [_t("Mounted in the vault"), extMountStateText(en, extMountQuick(p, en))], [_t("Account"), (extIsWeb(en) || en.type === 'webdav' || en.type === 'cloud') ? (en.user || '') : '']] });
     });
   },
 });
@@ -23415,9 +26703,9 @@ class ExtFileView extends ItemView {
   getViewType() { return VIEW_EXT; }
   getDisplayText() { return this.ref ? this.ref.name : _t("External paths"); }
   getIcon() { return this.ref ? extFileIcon(this.ref.name) : 'file'; }
-  getState() { return { ref: this.ref }; }
+  getState() { return { ref: this.ref, edit: !!this.edit }; }
   async setState(state, result) {
-    this.ref = (state && state.ref) || null;
+    this.ref = (state && state.ref) || null; this.edit = !!(state && state.edit);
     await this.render();
     if (super.setState) await super.setState(state, result);
   }
@@ -23433,14 +26721,22 @@ class ExtFileView extends ItemView {
     bar.createSpan({ cls: 'ffm-extview-path', text: EXT_FS.fullPath(en, r.rel) });
     bar.createEl('button', { cls: 'ffm-btn', text: _t("Open with the system app") }).onclick = () => EXT_FS.open(en, r.rel).catch((er) => new Notice(_t("Open failed: ") + er.message));
     bar.createEl('button', { cls: 'ffm-btn', text: _t("Import into the vault…") }).onclick = () => new ExtImportModal(p.app, p, en, r.rel, false).open();
+    const kind = extViewKind(r.name), canEdit = (kind === 'md' || kind === 'text') && extAllowed(en, 'modify');
+    if (canEdit) bar.createEl('button', { cls: 'ffm-btn' + (this.edit ? ' mod-cta' : ''), text: this.edit ? _t("Preview") : _t("Edit") }).onclick = async () => { if (this.edit && this._dirty) await this.saveEdit(); this.edit = !this.edit; this.render(); };
     const body = el.createDiv({ cls: 'ffm-extview-body' });
-    const kind = extViewKind(r.name);
     const fail = (msg) => { body.empty(); body.createDiv({ cls: 'ffm-ext-note is-error', text: msg }); };
     try {
       if (kind === 'md' || kind === 'text') {
         const buf = await EXT_FS.readBinary(en, r.rel);
         if (buf.byteLength > 8 * 1048576) { fail(_t("The file is too large to preview")); return; }
         const text = new TextDecoder('utf-8').decode(buf);
+        if (this.edit && canEdit) {
+          const ta = (this._ta = body.createEl('textarea', { cls: 'ffm-extview-edit' })); this._dirty = false; this._enRef = { en, rel: r.rel }; ta.value = text; ta.spellcheck = false;
+          ta.addEventListener('input', () => { this._dirty = true; });
+          ta.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); this.saveEdit(); } });
+          bar.createEl('button', { cls: 'ffm-btn mod-cta', text: _t("Save") }).onclick = () => this.saveEdit();
+          setTimeout(() => ta.focus(), 30); return;
+        }
         if (kind === 'text') { body.createEl('pre', { cls: 'ffm-extview-text' }).setText(text); return; }
         const host = body.createDiv({ cls: 'markdown-preview-view markdown-rendered ffm-extview-md' });
         if (obsidian.MarkdownRenderer.render) await obsidian.MarkdownRenderer.render(p.app, text, host, '', this);
@@ -23453,6 +26749,11 @@ class ExtFileView extends ItemView {
         m.src = await extMediaSrc(en, r.rel, this.urls);
       } else fail(_t("This file type cannot be previewed"));
     } catch (e) { console.error(e); fail(e && e.message ? e.message : String(e)); }
+  }
+  async saveEdit() {
+    if (!this._ta || !this._enRef) return;
+    try { await EXT_FS.writeText(this._enRef.en, this._enRef.rel, this._ta.value); this._dirty = false; new Notice(_t("Saved")); }
+    catch (e) { new Notice(_t("Save failed ({0}): {1}", extBaseName(this._enRef.rel), e.message || e), 6000); }
   }
   // 外部 md 裡的圖片／影片／音頻：相對路徑以該檔案所在資料夾為準
   async fixLinks(host, en, rel) {
@@ -23492,11 +26793,11 @@ Object.assign(FocusFileManagerPlugin.prototype, {
     } catch (e) { return ws.getLeaf('tab'); }
   },
   // 在庫內開啟外部檔案；不支援的類型改用系統程式
-  async extOpen(en, rel, how) {
+  async extOpen(en, rel, how, edit) {
     const name = String(rel).split('/').pop();
     if (!extViewKind(name)) return EXT_FS.open(en, rel);
     const leaf = this.extLeaf(how);
-    await leaf.setViewState({ type: VIEW_EXT, active: true, state: { ref: { id: en.id, rel, name } } });
+    await leaf.setViewState({ type: VIEW_EXT, active: true, state: { ref: { id: en.id, rel, name }, edit: !!edit } });
     this.app.workspace.revealLeaf(leaf);
   },
   // 所有分類 = 自己建立的分類 ∪ 附件已使用的分類
@@ -23518,7 +26819,7 @@ Object.assign(FocusFileManagerPlugin.prototype, {
   attachCategories() {
     const set = new Set((this.settings.attachCats || []).map((c) => c.name));
     Object.values(this.settings.attachMeta || {}).forEach((m) => (m.tags || []).forEach((t) => set.add(t)));
-    return [...set].filter(Boolean).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    return [...set].filter(Boolean).sort((a, b) => collate(a, b, { numeric: true }));
   },
   migrateAttachCats() {
     const s = this.settings; if (s.attachCatsMigrated) return;
@@ -23593,7 +26894,13 @@ const BK_COND_TYPES = [['name', 'File name contains'], ['ext', 'Extension is'], 
 function resolveLoc(plugin, str) {
   const s = String(str || '').trim();
   const m = s.match(/^ext:([^/\\]+)[/\\]?(.*)$/i);
-  if (m) { const en = (plugin.settings.externalPaths || []).find((x) => x.id === m[1]); return en ? { kind: 'ext', en, rel: m[2].replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') } : null; }
+  if (m) {
+    const en = (plugin.settings.externalPaths || []).find((x) => x.id === m[1]);
+    if (!en) return null;
+    const sub = m[2].replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!extIsWeb(en) && HAS_NODE) { const mr = extMountedRelOf(plugin, en); if (mr) return { kind: 'vault', path: sub ? mr + '/' + sub : mr }; } // 本機路徑已掛載：就是庫內路徑
+    return { kind: 'ext', en, rel: sub };
+  }
   if (/^([A-Za-z]:[\\/]|\\\\)/.test(s)) return { kind: 'ext', en: { id: 'abs', path: s, type: 'folder' }, rel: '' };
   const r = normalizeDirInput(s);
   return r.error ? null : { kind: 'vault', path: r.path };
@@ -23640,7 +26947,9 @@ Object.assign(FocusFileManagerPlugin.prototype, {
       if (!loc) continue;
       if (loc.kind === 'vault') {
         const base = loc.path === '/' ? '' : loc.path;
+        const Y = makeYielder();
         for (const f of vault.getFiles()) {
+          await Y();
           if (skipVault(f.path) || (base && f.path !== base && !f.path.startsWith(base + '/'))) continue;
           if (f.stat.mtime <= since) continue;
           out.push({ vfile: f, name: f.name, ext: f.extension, rel: base && f.path !== base ? f.path.slice(base.length + 1) : f.name, full: f.path, mtime: f.stat.mtime });
@@ -23738,10 +27047,11 @@ Object.assign(FocusFileManagerPlugin.prototype, {
         this._logCtx = { auto: r.mode === 'full' ? 'full' : r.mode === 'manual' ? undefined : 'semi' };
         this.logAdd('backup', f.vfile || { path: f.full, extension: f.ext }, null, { dest: where });
         this._logCtx = null;
-      } catch (e) { console.error(e); fail++; if (!firstErr) firstErr = e.message; }
+      } catch (e) { console.error(e); fail++; if (!firstErr) firstErr = e.message; this.logAdd('error', { path: String(f.full || f.rel || ''), extension: '' }, null, { dest: e && e.message ? e.message : String(e) }); }
     }
     if (!this.settings.backupRuns) this.settings.backupRuns = {};
     this.settings.backupRuns[r.id] = Date.now();
+    this.recordRuleStat(r.id, ok);
     this._conflictAll = null;
     const msg = _t("Backed up {0} files", ok) + (skippedN ? ' · ' + _t("Skipped {0}", skippedN) : '') + (fail ? ' · ' + _t("Failed {0}", fail) + (firstErr ? ' (' + firstErr + ')' : '') : '');
     this.settings.backupLastResult = obsidian.moment().format('YYYY-MM-DD HH:mm:ss') + ' · ' + msg;
@@ -23793,6 +27103,473 @@ function ruleWindowUI(card, toggleHost, r, save) {
   const t1 = tr.createEl('input', { type: 'time' }); t1.value = r.sched.from || ''; t1.onchange = async () => { r.sched.from = t1.value; await save(); };
   tr.createSpan({ text: '–' });
   const t2 = tr.createEl('input', { type: 'time' }); t2.value = r.sched.to || ''; t2.onchange = async () => { r.sched.to = t2.value; await save(); };
+}
+
+/* ==== 視窗拖動／縮放、規則執行紀錄、YAML 修改清單 ==== */
+function makeFloatingModal(modal, plugin, key) {
+  const m = modal.modalEl; m.addClass('ffm-float-modal'); m.addClass('ffm-fixed-modal');
+  const rect = (plugin.settings.winRects || {})[key];
+  if (rect && rect.w) { m.style.width = Math.min(rect.w, window.innerWidth - 8) + 'px'; m.style.height = Math.min(rect.h, window.innerHeight - 8) + 'px'; }
+  let dx = 0, dy = 0, sx = 0, sy = 0, drag = false;
+  const head = modal.titleEl; head.addClass('ffm-float-grip');
+  head.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; drag = true; sx = e.clientX - dx; sy = e.clientY - dy; try { head.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ } });
+  head.addEventListener('pointermove', (e) => { if (!drag) return; dx = e.clientX - sx; dy = e.clientY - sy; m.style.transform = 'translate(' + dx + 'px,' + dy + 'px)'; });
+  const end = () => { drag = false; };
+  head.addEventListener('pointerup', end); head.addEventListener('pointercancel', end);
+  if (typeof ResizeObserver !== 'undefined') {
+    let t = null, first = true;
+    const ro = new ResizeObserver(() => { if (first) { first = false; return; } clearTimeout(t); t = setTimeout(() => { const s = plugin.settings; (s.winRects || (s.winRects = {}))[key] = { w: m.offsetWidth, h: m.offsetHeight }; plugin.saveSoon(); }, 400); });
+    ro.observe(m); modal._ffmRo = ro;
+  }
+}
+const ruleStatOf = (p, id) => ((p.settings.ruleStats || {})[id]) || null;
+function ruleStatText(p, id) {
+  const st = ruleStatOf(p, id);
+  if (!st || !st.runs) return _t("Never run");
+  return _t("Last run: {0}", obsidian.moment(st.last).format('YYYY-MM-DD HH:mm:ss')) + ' · ' + _t("Runs: {0}", st.runs) + ' · ' + _t("Files processed: {0}", st.files || 0);
+}
+function destYSets(t) {
+  const a = Array.isArray(t.sets) ? t.sets : (t.setProp ? [{ prop: t.setProp, value: t.setValue }] : []);
+  return a.filter((x) => x && String(x.prop || '').trim()).map((x) => ({ prop: String(x.prop).trim(), value: x.value }));
+}
+function relLinkPath(fromPath, toPath) {
+  const a = String(fromPath).split('/'); a.pop(); const b = String(toPath).split('/');
+  while (a.length && b.length > 1 && a[0] === b[0]) { a.shift(); b.shift(); }
+  return a.map(() => '..').concat(b).join('/');
+}
+/* ==== 分批處理工具與共用進度窗口 ==== */
+function yieldUi() { return new Promise((res) => { if (typeof requestIdleCallback === 'function') requestIdleCallback(() => res(), { timeout: 80 }); else setTimeout(res, 0); }); }
+// 回傳一個函數：每次呼叫時，距離上次讓出超過 ms 毫秒就讓出一次主執行緒，讓介面保持順暢
+function makeYielder(ms) { let t0 = Date.now(); const lim = ms || 12; return async () => { if (Date.now() - t0 > lim) { await yieldUi(); t0 = Date.now(); } }; }
+
+// 批量操作佇列：逐項執行、分片讓出主執行緒；項目多時自動顯示進度窗口（可暫停、取消）
+async function runBatch(plugin, title, items, fn, o) {
+  o = o || {}; const min = o.min == null ? 25 : o.min;
+  const prog = items.length >= min ? new FFMProgressModal(plugin.app, plugin, title, items.length) : null; if (prog) prog.open();
+  const y = makeYielder(); let ok = 0, fail = 0, cancelled = false, firstErr = '';
+  try {
+    for (let i = 0; i < items.length; i++) {
+      if (prog) await prog.next(o.label ? o.label(items[i]) : ''); else await y();
+      try { await fn(items[i], i); ok++; }
+      catch (e) { fail++; if (!firstErr) firstErr = e && e.message ? e.message : String(e); console.error(e); if (o.onError) o.onError(e, items[i]); if (o.stop) break; }
+      if (prog) await yieldUi();
+    }
+  } catch (e) { if (e && e.ffmCancel) cancelled = true; else { if (prog) prog.finish({ state: 'failed', text: String(e && e.message ? e.message : e) }); throw e; } }
+  if (prog) prog.finish({ state: cancelled ? 'cancelled' : fail ? 'failed' : 'done', text: (cancelled ? _t("Cancelled") : _t("Done")) + ' · ' + ok + (fail ? ' · ' + _t("{0} failed", fail) : '') });
+  return { ok, fail, cancelled, firstErr };
+}
+// 媒體進入畫面才載入（影片縮圖很多時不會一次全部讀取）
+function lazySrc(el, url) {
+  if (typeof IntersectionObserver === 'undefined') { el.src = url; return; }
+  const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { io.disconnect(); el.src = url; } }, { rootMargin: '300px' }); io.observe(el);
+}
+class FFMExportCancel { constructor() { this.ffmCancel = true; } }
+const fmtSecs = (s) => { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60); return m ? m + ':' + String(s % 60).padStart(2, '0') : s + 's'; };
+class FFMProgressModal extends Modal {
+  constructor(app, plugin, title, total) {
+    super(app); this.plugin = plugin; this.ttl = title; this.total = total || 0; this.started = 0; this.done = 0; this.cur = '';
+    this.paused = false; this.cancelled = false; this.finished = false; this.state = 'run'; this.outs = []; this.t0 = Date.now(); this.tp = 0; this.pauseAt = 0;
+  }
+  onOpen() {
+    this.modalEl.addClass('ffm-prog-modal'); this.titleEl.setText(this.ttl);
+    const el = this.contentEl;
+    this.statEl = el.createDiv({ cls: 'ffm-prog-stat' });
+    const bar = el.createDiv({ cls: 'ffm-prog-bar' }); this.fillEl = bar.createDiv({ cls: 'ffm-prog-fill' });
+    this.curEl = el.createDiv({ cls: 'ffm-prog-cur' });
+    this.timeEl = el.createDiv({ cls: 'ffm-prog-time' });
+    this.outHead = el.createDiv({ cls: 'ffm-prog-outhead' });
+    this.outEl = el.createDiv({ cls: 'ffm-prog-outs' });
+    const opt = el.createDiv({ cls: 'ffm-prog-opt' });
+    const lab = opt.createEl('label'); this.autoCb = lab.createEl('input', { type: 'checkbox' }); this.autoCb.checked = !!this.plugin.settings.progAutoClose;
+    this.autoCb.onchange = () => { this.plugin.settings.progAutoClose = this.autoCb.checked; this.plugin.saveSoon(); };
+    lab.createSpan({ text: ' ' + _t("Close automatically when done") });
+    this.btnEl = el.createDiv({ cls: 'ffm-prog-btns' });
+    this.timer = window.setInterval(() => this.drawTime(), 500);
+    this.draw();
+  }
+  onClose() {
+    if (this.timer) window.clearInterval(this.timer);
+    if (!this.finished) { this.cancelled = true; this.paused = false; }
+    this.contentEl.empty();
+  }
+  setTotal(n) { this.total = n; this.draw(); }
+  async checkpoint() { while (this.paused && !this.cancelled) await new Promise((r) => setTimeout(r, 150)); return !this.cancelled; }
+  async next(label) { if (!(await this.checkpoint())) throw new FFMExportCancel(); this.started++; this.cur = label || ''; this.draw(); await yieldUi(); }
+  addOut(f) {
+    if (typeof f === 'string') f = this.app.vault.getAbstractFileByPath(f);
+    if (!f || this.outs.includes(f)) return; this.outs.push(f); this.drawOuts();
+  }
+  finish(o) {
+    this.finished = true; this.state = o.state || 'done'; this.sum = o.text || ''; this.cur = '';
+    this.done = this.state === 'done' ? Math.max(this.total, this.started) : Math.max(0, this.started - 1);
+    this.draw();
+    if (this.state === 'done' && this.plugin.settings.progAutoClose) this.close();
+  }
+  draw() {
+    if (!this.statEl) return;
+    const done = this.finished ? this.done : Math.max(0, this.started - 1), tot = Math.max(this.total, 1);
+    const pct = this.finished && this.state === 'done' ? 100 : Math.min(100, Math.round(done / tot * 100));
+    this.fillEl.style.width = pct + '%'; this.fillEl.toggleClass('is-bad', this.state === 'failed'); this.fillEl.toggleClass('is-cancel', this.state === 'cancelled'); this.fillEl.toggleClass('is-paused', this.paused);
+    const head = this.state === 'done' ? _t("Done") : this.state === 'cancelled' ? _t("Cancelled") : this.state === 'failed' ? _t("Failed") : this.paused ? _t("Paused") : _t("Processing");
+    this.statEl.setText(head + ' · ' + done + ' / ' + this.total + ' (' + pct + '%)' + (this.sum ? '\n' + this.sum : ''));
+    this.curEl.setText(this.cur ? _t("Current: {0}", this.cur) : '');
+    this.drawTime(); this.drawOuts(); this.drawBtns();
+  }
+  drawTime() {
+    if (!this.timeEl) return;
+    const now = this.finished ? this.endT || (this.endT = Date.now()) : (this.paused ? this.pauseAt : Date.now());
+    const el = (now - this.t0 - this.tp) / 1000, done = Math.max(0, this.started - 1);
+    let t = _t("Elapsed {0}", fmtSecs(el));
+    if (!this.finished && done > 0 && this.total > done) t += ' · ' + _t("Remaining about {0}", fmtSecs(el / done * (this.total - done)));
+    this.timeEl.setText(t);
+  }
+  drawOuts() {
+    if (!this.outEl) return;
+    this.outHead.setText(this.outs.length ? _t("Output files ({0})", this.outs.length) + ' — ' + _t("Click a file to locate and highlight it") : '');
+    this.outEl.empty();
+    this.outs.slice(-300).forEach((f) => {
+      const row = this.outEl.createDiv({ cls: 'ffm-prog-out', text: f.path }); row.setAttr('title', f.path);
+      row.onclick = () => this.plugin.revealItem(f, { locate: true, highlight: true });
+    });
+    this.outEl.scrollTop = this.outEl.scrollHeight;
+  }
+  drawBtns() {
+    this.btnEl.empty();
+    if (!this.finished) {
+      new obsidian.ButtonComponent(this.btnEl).setButtonText(this.paused ? _t("Resume") : _t("Pause")).onClick(() => {
+        this.paused = !this.paused;
+        if (this.paused) this.pauseAt = Date.now(); else this.tp += Date.now() - this.pauseAt;
+        this.draw();
+      });
+      new obsidian.ButtonComponent(this.btnEl).setButtonText(_t("Cancel")).setWarning().onClick(() => { this.cancelled = true; this.paused = false; this.btnEl.findAll('button').forEach((b) => { b.disabled = true; }); });
+    } else {
+      if (this.outs.length) new obsidian.ButtonComponent(this.btnEl).setButtonText(_t("Show all in the file manager")).onClick(() => this.plugin.revealItem(this.outs[0], { locate: true, highlight: true, extra: this.outs }));
+      new obsidian.ButtonComponent(this.btnEl).setButtonText(_t("Close")).setCta().onClick(() => this.close());
+    }
+  }
+}
+/* ==== 自動化規則：摘要列表 + 編輯視窗 ==== */
+const autoUnits = () => [['month', _t("Month(s)")], ['day', _t("Day(s)")], ['hour', _t("Hour(s)")], ['minute', _t("Minute(s)")], ['second', _t("Second(s)")], ['millisecond', _t("Millisecond(s) (min. 200)")]];
+const autoUnitLabel = (u) => { const f = autoUnits().find((x) => x[0] === u); return f ? f[1] : u; };
+const autoEvery = (iv) => _t("Every {0} {1}", (iv && iv.value) || 1, autoUnitLabel((iv && iv.unit) || 'minute'));
+function ruleModeLabel(r) { return r.mode === 'full' ? _t("Fully automatic") : r.mode === 'manual' ? _t("Manual (run it yourself)") : _t("Semi-automatic (ask first)"); }
+function ruleIntervalText(r, base) {
+  if (!r.interval) return _t("Follows the global interval") + ' (' + autoEvery(base) + ')';
+  if (r.interval.active) return _t("Active note only (the note being edited)");
+  if (r.interval.launch) return _t("Only when Obsidian opens");
+  return autoEvery(r.interval);
+}
+function ruleWindowText(r) {
+  const w = r.sched;
+  if (!w || !w.on) return '';
+  const parts = [];
+  if (String(w.monthDays || '').trim()) parts.push(_t("Days of the month (1,15,L = last day)") + ': ' + w.monthDays);
+  if ((w.weekdays || []).length) { const nm = obsidian.moment.weekdaysShort(); parts.push([1, 2, 3, 4, 5, 6, 0].filter((n) => w.weekdays.includes(n)).map((n) => nm[n]).join(' ')); }
+  if (w.from && w.to) parts.push(w.from + ' – ' + w.to);
+  return parts.length ? parts.join(' · ') : _t("Every day");
+}
+function ruleJoinWord(ops, k) { return ops[k - 1] === 'or' ? _t("OR (or)") : _t("AND (and)"); }
+function moveCondLines(r) {
+  if (r.kind === 'file') {
+    const out = [(String(r.filter || '').trim() ? _t("Files: {0}", r.filter.trim()) : _t("All files"))];
+    if (r.recursive) out.push(r.keepTree !== false ? _t("Including subfolders (keeping the structure)") : _t("Including subfolders"));
+    return out;
+  }
+  const ops = ruleOps(r), out = [];
+  (r.conds || []).forEach((c, k) => {
+    const prop = String(c.prop || '').trim(), vals = String(c.values || '').trim(), cmp = c.cmp || '=';
+    if (!prop && !vals && !c.left) return;
+    const op = cmp === '!=' ? '≠' : cmp === '>=' ? '≥' : cmp === '<=' ? '≤' : cmp;
+    let t;
+    if (cmp === 'between') t = (c.left || '?') + ' ≤ ' + (prop || '?') + ' ≤ ' + (vals || '?');
+    else if (c.left) t = c.left + ' ' + op + ' ' + (prop || '?');
+    else t = (prop || '?') + ' ' + op + ' ' + (vals || '?');
+    out.push(out.length ? ruleJoinWord(ops, k) + ' ' + t : t);
+  });
+  return out.length ? out : [_t("No condition set")];
+}
+function backupCondLines(r) {
+  const ops = ruleOps(r), out = [];
+  (r.conds || []).forEach((c, k) => {
+    if (!String(c.value || '').trim()) return;
+    const lab = (BK_COND_TYPES.find((x) => x[0] === (c.type || 'name')) || BK_COND_TYPES[0])[1];
+    const t = _t(lab) + ': ' + c.value;
+    out.push(out.length ? ruleJoinWord(ops, k) + ' ' + t : t);
+  });
+  return out.length ? out : [_t("Every modified file")];
+}
+function ruleSummaryCard(parent, o) {
+  const card = parent.createDiv({ cls: 'ffm-rs' + (o.r.enabled === false ? ' is-off' : '') });
+  const head = card.createDiv({ cls: 'ffm-rs-head' });
+  head.createSpan({ cls: 'ffm-rs-no', text: '#' + o.no });
+  const nameTxt = String(o.name !== undefined ? o.name : o.r.note || '').trim();
+  const nm = head.createSpan({ cls: 'ffm-rs-name', text: nameTxt || _t("(Unnamed rule)") });
+  if (!nameTxt) nm.addClass('is-empty');
+  const badge = o.badge !== undefined ? o.badge : ruleModeLabel(o.r);
+  if (badge) head.createSpan({ cls: 'ffm-rs-badge', text: badge });
+  head.createSpan({ cls: 'ffm-rs-sp' });
+  new obsidian.ToggleComponent(head).setValue(o.r.enabled !== false).setTooltip(_t("Switch")).onChange(async (v) => { o.r.enabled = v; card.toggleClass('is-off', !v); await o.save(); });
+  const act = head.createDiv({ cls: 'ffm-rs-act' });
+  if (o.r.mode === 'manual' && o.onRun) new obsidian.ExtraButtonComponent(act).setIcon('play').setTooltip(_t("Run")).onClick(o.onRun);
+  new obsidian.ExtraButtonComponent(act).setIcon('pencil').setTooltip(_t("Edit")).onClick(o.onEdit);
+  new obsidian.ExtraButtonComponent(act).setIcon('arrow-up').setTooltip(_t("Move up")).onClick(o.onUp);
+  new obsidian.ExtraButtonComponent(act).setIcon('arrow-down').setTooltip(_t("Move down")).onClick(o.onDown);
+  new obsidian.ExtraButtonComponent(act).setIcon('copy').setTooltip(_t("Duplicate this rule")).onClick(o.onCopy);
+  new obsidian.ExtraButtonComponent(act).setIcon('trash').setTooltip(_t("Delete this rule")).onClick(o.onDel);
+  const body = card.createDiv({ cls: 'ffm-rs-body' });
+  o.rows.forEach(([label, lines]) => {
+    const arr = (Array.isArray(lines) ? lines : [lines]).filter(Boolean);
+    if (!arr.length) return;
+    body.createDiv({ cls: 'ffm-rs-lab', text: label });
+    const v = body.createDiv({ cls: 'ffm-rs-val' });
+    arr.forEach((t) => v.createDiv({ text: t }));
+  });
+  card.addEventListener('dblclick', (e) => { if (!(e.target.closest && e.target.closest('.checkbox-container, .clickable-icon'))) o.onEdit(); });
+  return card;
+}
+const newMoveRule = () => ({ id: uid(), enabled: true, note: '', kind: 'note', conds: [{ prop: '', values: '' }], match: 'all', from: '', to: '', targets: [{ to: '', action: 'move' }, { to: '', action: 'copy' }], filter: '', recursive: false, keepTree: true, mode: 'semi', interval: null });
+const newBackupRule = () => ({ id: uid(), enabled: true, note: '', sources: [{ path: '' }], dest: '', conds: [], match: 'all', mode: 'semi', exists: 'ask', interval: null, createdAt: Date.now() });
+
+class FFMExtModal extends Modal {
+  constructor(app, tab, idx) { super(app); this.tab = tab; this.idx = idx; this.en = JSON.parse(JSON.stringify(tab.plugin.settings.externalPaths[idx])); }
+  onOpen() { this.modalEl.addClass('ffm-rule-modal'); makeFloatingModal(this, this.tab.plugin, 'ext'); this.titleEl.setText(_t("Edit external path") + ' #' + (this.idx + 1)); this.render(); }
+  onClose() { this.contentEl.empty(); }
+  render() {
+    const el = this.contentEl, top = el.scrollTop; el.empty();
+    const p = this.tab.plugin, en = this.en, rer = () => this.render();
+    // 把目前的修改存進設定；掛載位置或路徑改了，舊的連結先移除（只移除連結本身）
+    const commit = async () => {
+      const old = p.settings.externalPaths[this.idx];
+      if (old && !extIsWeb(old) && extMountRel(old) && (extMountRel(old) !== extMountRel(en) || String(old.path || '').trim() !== String(en.path || '').trim())) extMountRemove(p, old);
+      p.settings.externalPaths[this.idx] = JSON.parse(JSON.stringify(en));
+      await p.saveSettings();
+    };
+    const box = el.createDiv({ cls: 'ffm-re-sec' });
+    box.createDiv({ cls: 'ffm-re-title', text: _t("External paths") });
+    new Setting(box).setName(_t("Display name")).addText((t2) => t2.setPlaceholder(_t("Display name")).setValue(en.name || '').onChange((v) => { en.name = v; }));
+    new Setting(box).setName(_t("Type")).addDropdown((d) => { EXT_TYPES.forEach(([k, l]) => d.addOption(k, _t(l))); d.setValue(en.type || 'folder').onChange((v) => { en.type = v; rer(); }); });
+    const ps = new Setting(box).setName(_t("Path or URL")).setDesc(_t("e.g. D:\\Docs, \\\\192.168.1.5\\share, /mnt/nas, https://dav.example.com/remote.php/dav/files/me"));
+    ps.settingEl.addClass('ffm-wide-setting');
+    ps.addText((t2) => { t2.setPlaceholder(_t("Folder path or WebDAV URL")).setValue(en.path || '').onChange(async (v) => { en.path = v.trim();  }); t2.inputEl.style.width = '100%'; });
+    {
+      const det = new Setting(box).setName(_t("Detected permissions")).setDesc(_t("What this path actually allows, read when this page opens. Lit = allowed, dim = denied, dashed = cannot be determined"));
+      const pr = permIcons(det.controlEl, en, {});
+      det.addExtraButton((b) => b.setIcon('refresh-cw').setTooltip(_t("Check again")).onClick(() => pr.refresh(true)));
+      if (extIsWeb(en)) {
+      const al = new Setting(box).setName(_t("Allowed operations")).setDesc(_t("What this plugin may do on this path. Turn off Modify / Write / Delete to avoid accidental edits or deletions"));
+      EXT_PERMS.forEach(([k, ic, lb]) => {
+        const g = al.controlEl.createDiv({ cls: 'ffm-perm-tog' });
+        const ico = g.createSpan({ cls: 'ffm-perm-ic is-on' }); setIcon(ico, ic); ico.setAttr('aria-label', _t(lb));
+        g.createSpan({ cls: 'ffm-perm-lb', text: _t(lb) });
+        new obsidian.ToggleComponent(g).setValue(extAllowed(en, k)).onChange(async (v) => { if (!en.allow) en.allow = { read: true, modify: true, write: true, delete: true }; en.allow[k] = v;  });
+      });
+      al.addExtraButton((b) => b.setIcon('lock').setTooltip(_t("Read only")).onClick(async () => { en.allow = { read: true, modify: false, write: false, delete: false }; rer(); }));
+      al.addExtraButton((b) => b.setIcon('unlock').setTooltip(_t("Allow everything")).onClick(async () => { en.allow = { read: true, modify: true, write: true, delete: true }; rer(); }));
+      } else {
+      const mi = extMountQuick(p, en);
+      new Setting(box).setName(_t("Mount folder in the vault")).setDesc(_t("Where the link is created inside the vault. Empty = External/<display name>. After mounting, this folder behaves like any other vault folder, so the Modify / Write / Delete switches do not apply"))
+        .addText((t2) => t2.setPlaceholder(EXT_MOUNT_BASE + '/' + extMountDefaultName(en)).setValue(en.mount || '').onChange((v) => { en.mount = v.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''); }));
+      const ms = new Setting(box).setName(_t("Mount status")).setDesc(extMountStateText(en, mi));
+      const resync = async () => { await p.extMountSyncAll(true); this.en = JSON.parse(JSON.stringify(p.settings.externalPaths[this.idx])); rer(); };
+      ms.addButton((b) => b.setButtonText(_t("Mount")).setCta().onClick(async () => { en.enabled = true; await commit(); await resync(); }));
+      ms.addButton((b) => b.setButtonText(_t("Unmount")).onClick(async () => { en.enabled = false; await commit(); await resync(); }));
+      }
+    }
+    if (extIsWeb(en) || en.type === 'webdav' || en.type === 'cloud') {
+      const mode = extPassMode(en);
+      const acc = new Setting(box).setName(_t("Account")).setDesc(_t("Leave empty if the server needs no login"))
+        .addText((t2) => t2.setPlaceholder(_t("Username")).setValue(en.user || '').onChange(async (v) => { en.user = v; extPassForget(en);  }));
+      if (mode !== 'prompt') acc.addText((t2) => {
+        t2.inputEl.type = 'password'; t2.setPlaceholder(_t("Password"));
+        if (mode === 'plain') t2.setValue(en.pass || '');
+        else if (en.passEnc) passDecrypt(p.app, en.passEnc).then((v) => { if (v !== null) t2.setValue(v); else t2.setPlaceholder(_t("Cannot be decrypted on this device. Enter the password again")); });
+        t2.onChange(async (v) => {
+          extPassForget(en);
+          if (extPassMode(en) === 'plain') en.pass = v; else en.passEnc = v ? await passEncrypt(p.app, v) : '';
+          
+        });
+      });
+      new Setting(box).setName(_t("Password storage")).setDesc(_t("Plain text: kept as-is in the plugin data. Encrypted: kept encrypted; the key stays on this device only (not in the vault or in synced files), so other devices ask again. Ask every time: never saved; asked on first use and remembered in memory until Obsidian restarts"))
+        .addDropdown((d) => {
+          d.addOption('plain', _t("Plain text in the plugin data")).addOption('encrypted', _t("Encrypted")).addOption('prompt', _t("Ask every time"));
+          d.setValue(mode).onChange(async (v) => {
+            const old = extPassMode(en);
+            let cur = '';
+            if (old === 'plain') cur = en.pass || ''; else if (old === 'encrypted') cur = (await passDecrypt(p.app, en.passEnc || '')) || '';
+            en.passMode = v; delete en.pass; delete en.passEnc; extPassForget(en);
+            if (v === 'plain') en.pass = cur; else if (v === 'encrypted' && cur) en.passEnc = await passEncrypt(p.app, cur);
+            rer();
+          });
+        });
+    }
+    let iconPrev;
+    const ics = new Setting(box).setName(_t("Icon")).setDesc(_t("Empty = automatic icon by type"));
+    ics.addText((t2) => t2.setPlaceholder(_t("Icon name / emoji")).setValue(en.icon || '').onChange(async (v) => { en.icon = v.trim(); p.setAnyIcon(iconPrev, extIconOf(en));  }));
+    iconPrev = ics.controlEl.createSpan({ cls: 'ffm-mark-preview' }); p.setAnyIcon(iconPrev, extIconOf(en));
+    ics.addExtraButton((b) => b.setIcon('layout-grid').setTooltip(_t("Choose icon")).onClick(() => new IconPickerModal(this.app, p, en.icon || '', async (v) => { en.icon = v; rer(); }).open()));
+    ics.addButton((b) => b.setButtonText(_t("Test connection")).onClick(async () => {
+      try { const items = await EXT_FS.list(en, ''); new Notice(_t("Connected: {0} items found", items.length)); } catch (e) { new Notice(_t("Connection failed: ") + e.message); }
+    }));
+
+    const foot = el.createDiv({ cls: 'ffm-re-foot' });
+    new Setting(foot).addButton((b) => b.setButtonText(_t("Cancel")).onClick(() => this.close()))
+      .addButton((b) => b.setButtonText(_t("Save")).setCta().onClick(async () => { await commit(); p.refreshAll(); this.close(); this.tab.display(); p.extMountSyncAll(false).then(() => { try { this.tab.display(); } catch (e) { /* 設定頁已經關了 */ } }); }));
+    el.scrollTop = top;
+  }
+}
+class FFMRuleModal extends Modal {
+  constructor(app, tab, kind, idx) {
+    super(app); this.tab = tab; this.p = tab.plugin; this.kind = kind; this.idx = idx; this.isNew = idx < 0;
+    const list = kind === 'backup' ? this.p.settings.backupRules : this.p.settings.autoRules;
+    this.r = this.isNew ? (kind === 'backup' ? newBackupRule() : newMoveRule()) : JSON.parse(JSON.stringify(list[idx]));
+    if (kind !== 'backup' && Array.isArray(this.r.targets)) { let seen = false; this.r.targets.forEach((t) => { if (t.action !== 'copy') { if (seen) t.action = 'copy'; seen = true; } }); }
+  }
+  onOpen() {
+    this.modalEl.addClass('ffm-rule-modal'); makeFloatingModal(this, this.p, 'rule');
+    this.titleEl.setText(this.isNew ? _t("Add rule") : _t("Edit rule") + ' #' + (this.idx + 1));
+    this.render();
+  }
+  onClose() { this.contentEl.empty(); }
+  render() {
+    const el = this.contentEl, top = el.scrollTop;
+    el.empty();
+    const p = this.p, vault = p.app.vault, r = this.r, isBk = this.kind === 'backup';
+    const noop = async () => {};
+    const rer = () => this.render();
+    const mkList = (folders) => {
+      const dl = el.createEl('datalist'); dl.id = 'ffm-dl-' + uid(); let n = 0;
+      vault.getAllLoadedFiles().forEach((f) => { if (n < 3000 && !(f.isRoot && f.isRoot()) && (f instanceof TFolder || (!folders && f instanceof TFile)) && !/(^|\/)\./.test(f.path)) { dl.createEl('option', { value: f.path }); n++; } });
+      return dl.id;
+    };
+    const dlFolders = mkList(true), dlAll = isBk ? dlFolders : mkList(false);
+    const dlProps = el.createEl('datalist'); dlProps.id = 'ffm-dl-p-' + uid();
+    if (!isBk) [...p.propData().keys()].forEach((k) => dlProps.createEl('option', { value: k }));
+    const sec = (title, hint) => { const d = el.createDiv({ cls: 'ffm-re-sec' }); d.createDiv({ cls: 'ffm-re-title', text: title }); if (hint) d.createDiv({ cls: 'ffm-re-hint', text: hint }); return d; };
+    const cap = (cell, text) => cell.createDiv({ cls: 'ffm-rule-cap', text });
+    if (!r.sched) r.sched = { on: false, monthDays: '', weekdays: [], from: '', to: '' };
+    if (!Array.isArray(r.ops)) r.ops = ruleOps(r);
+    // 1 基本
+    const s1 = sec(_t("Basics"));
+    new Setting(s1).setName(_t("Rule name")).addText((t2) => t2.setPlaceholder(_t("Rule name")).setValue(r.note || '').onChange((v) => { r.note = v; }));
+    if (!isBk) new Setting(s1).setName(_t("Rule type")).addDropdown((d) => d.addOption('note', _t("Notes (YAML properties)")).addOption('file', _t("Files (can use external paths)")).setValue(r.kind === 'file' ? 'file' : 'note').onChange((v) => { r.kind = v; rer(); }));
+    // 2 條件
+    const s2 = sec(_t("Conditions"), isBk ? _t("When a file is modified and matches (optional)") : (r.kind === 'file' ? _t("Empty = all files. A word without a dot is an extension; * and ? work as wildcards") : ''));
+    if (!isBk && r.kind === 'file') {
+      new Setting(s2).setName(_t("File filter")).addText((t2) => t2.setPlaceholder(_t("e.g. jpg, png, *.pdf, report*")).setValue(r.filter || '').onChange((v) => { r.filter = v; }));
+      new Setting(s2).setName(_t("Include subfolders")).addToggle((t2) => t2.setValue(!!r.recursive).onChange((v) => { r.recursive = v; rer(); }));
+      if (r.recursive) new Setting(s2).setName(_t("Keep the subfolder structure")).addToggle((t2) => t2.setValue(r.keepTree !== false).onChange((v) => { r.keepTree = v; }));
+    } else {
+      const join = (k) => {
+        const j = s2.createEl('button', { cls: 'ffm-join-chip' });
+        const sync = () => { const or = r.ops[k - 1] === 'or'; j.setText(or ? _t("OR (or)") : _t("AND (and)")); j.toggleClass('is-or', or); j.toggleClass('is-and', !or); };
+        sync(); j.onclick = () => { r.ops[k - 1] = r.ops[k - 1] === 'or' ? 'and' : 'or'; sync(); };
+      };
+      (r.conds || (r.conds = [])).forEach((c, k) => {
+        if (k > 0) join(k);
+        const box = s2.createDiv({ cls: 'ffm-rule-condbox ffm-re-cond' });
+        const rm = () => { r.conds.splice(k, 1); r.ops.splice(Math.max(0, k - 1), 1); if (!isBk && !r.conds.length) r.conds.push({ prop: '', values: '' }); rer(); };
+        if (isBk) {
+          const line = box.createDiv({ cls: 'ffm-rule-cond' });
+          new obsidian.DropdownComponent(line).addOptions(Object.fromEntries(BK_COND_TYPES.map(([k2, l]) => [k2, _t(l)]))).setValue(c.type || 'name').onChange((v) => { c.type = v; });
+          new obsidian.TextComponent(line).setPlaceholder(c.type === 'yaml' ? 'status=done, score>5, due<today' : c.type === 'ext' ? 'md, txt' : '').setValue(c.value || '').onChange((v) => { c.value = v; });
+          new obsidian.ExtraButtonComponent(line).setIcon('x').setTooltip(_t("Remove")).onClick(rm);
+        } else {
+          const line = box.createDiv({ cls: 'ffm-rule-cond ffm-rule-cond-name' }), line2 = box.createDiv({ cls: 'ffm-rule-cond ffm-rule-cond-cmp' });
+          const tp = new obsidian.TextComponent(line).setPlaceholder(_t("YAML property")).setValue(c.prop || ''); tp.onChange((v) => { c.prop = v.trim(); }); tp.inputEl.setAttr('list', dlProps.id);
+          new obsidian.ExtraButtonComponent(line).setIcon('x').setTooltip(_t("Remove")).onClick(rm);
+          const tl = new obsidian.TextComponent(line2).setPlaceholder(_t("Left value (optional)")).setValue(c.left || ''); tl.inputEl.addClass('ffm-cond-left'); tl.inputEl.title = _t("Filled: compares \"left value ⟨operator⟩ property value\". Empty: compares \"property value ⟨operator⟩ right value\". For a range, left = from and right = to");
+          tl.onChange((v) => { c.left = v; });
+          new obsidian.DropdownComponent(line2).addOptions({ '=': _t("= (any of the values)"), '!=': '≠', '>': '>', '>=': '≥', '<': '<', '<=': '≤', 'between': _t("Range (left ≤ property ≤ right)") }).setValue(c.cmp || '=').onChange((v) => { c.cmp = v; });
+          new obsidian.TextComponent(line2).setPlaceholder(_t("Value(s), comma separated")).setValue(c.values || '').onChange((v) => { c.values = v; });
+        }
+      });
+      s2.createEl('button', { cls: 'ffm-btn', text: isBk ? _t("+ Add condition") : _t("+ Add property") }).onclick = () => { r.conds.push(isBk ? { type: 'name', value: '' } : { prop: '', values: '' }); r.ops.push('and'); rer(); };
+      if (!isBk) {
+        cap(s2, _t("Layout: YAML property on the first line; second line = left value, operator, right value. Range example: 2026-01-01 ≤ date property ≤ 2026-12-31"));
+        cap(s2, _t("> < ≥ ≤ compare numbers, dates (2026-12-05), times (09:30). Relative dates: today, now+3d, today-1w. With these operators only the first value is used"));
+      }
+    }
+    // 3 來源
+    const s3 = sec(isBk ? _t("Folders / files to back up") : _t("Source location"));
+    if (isBk) {
+      (r.sources || (r.sources = [])).forEach((src, k) => {
+        const line = s3.createDiv({ cls: 'ffm-rule-cond' });
+        buildLocPicker(p, line, { value: src.path || '', role: 'source', dlId: dlFolders, onChange: (v) => { src.path = v; } });
+        if (r.sources.length > 1) new obsidian.ExtraButtonComponent(line).setIcon('x').setTooltip(_t("Remove")).onClick(() => { r.sources.splice(k, 1); rer(); });
+      });
+      s3.createEl('button', { cls: 'ffm-btn', text: _t("+ Add path") }).onclick = () => { r.sources.push({ path: '' }); rer(); };
+    } else {
+      cap(s3, r.kind === 'file' ? _t("Source folder (vault or external path)") : _t("Source scope (folder / file)"));
+      if (r.kind === 'file') buildLocPicker(p, s3, { value: r.from || '', role: 'source', dlId: dlFolders, onChange: (v) => { r.from = v; } });
+      else { const sc = new obsidian.TextComponent(s3).setPlaceholder(_t("Empty = all search paths")).setValue(r.from || ''); sc.onChange((v) => { r.from = v; }); sc.inputEl.setAttr('list', dlAll); sc.inputEl.addClass('ffm-dest-input'); }
+    }
+    cap(s3, _t("Exclude (one per line: sub-folder, sub-file, name, or a pattern with * ?)"));
+    new obsidian.TextAreaComponent(s3).setPlaceholder('Templates\nArchive/*\n*.tmp').setValue(r.exclude || '').onChange((v) => { r.exclude = v; });
+    if (!isBk && r.kind !== 'file') {
+      let fixTog, fixRow;
+      const syncFix = () => { const on = !!r.moveAttach; fixRow.settingEl.toggleClass('ffm-dis', on); fixTog.setDisabled(on); };
+      new Setting(s3).setName(_t("Move / copy attachments with the note")).setDesc(_t("Attachments that other notes also use are copied instead of moved")).addToggle((t2) => t2.setValue(!!r.moveAttach).onChange((v) => { r.moveAttach = v; syncFix(); }));
+      fixRow = new Setting(s3).setName(_t("Update attachment paths when moving / copying")).setDesc(_t("Keeps the attachment links in the note working at the new location. Only available when the attachments are not moved with the note")).addToggle((t2) => { fixTog = t2; t2.setValue(r.fixAttachLinks !== false).onChange((v) => { r.fixAttachLinks = v; }); });
+      syncFix();
+    }
+    // 4 目的地
+    const s4 = sec(isBk ? _t("Save the backups in") : _t("Destinations"));
+    if (isBk) {
+      buildLocPicker(p, s4, { value: r.dest || '', role: 'dest', dlId: dlFolders, onChange: (v) => { r.dest = v; } });
+      ruleDestOptions(s4, r, { isNote: false, backup: true, save: noop, rerender: rer });
+    } else {
+      const targets = () => { if (!Array.isArray(r.targets) || !r.targets.length) r.targets = [{ to: r.to || '', action: 'move' }]; return r.targets; };
+      const syncTo = () => { const t = targets(), m = t.find((x) => x.action !== 'copy') || t[0]; r.to = m ? m.to : ''; };
+      targets().forEach((t, k) => {
+        const dcard = s4.createDiv({ cls: 'ffm-dest-card' }), head = dcard.createDiv({ cls: 'ffm-dest-head' });
+        new obsidian.DropdownComponent(head).addOption('move', _t("Move")).addOption('copy', _t("Copy")).setValue(t.action === 'copy' ? 'copy' : 'move').onChange((v) => { t.action = v; if (v === 'move') r.targets.forEach((x, j) => { if (j !== k) x.action = 'copy'; }); syncTo(); rer(); });
+        head.createSpan({ cls: 'ffm-dest-no', text: _t("Destination") + ' ' + (k + 1) });
+        head.createSpan({ cls: 'ffm-dest-sp' });
+        if (targets().length > 1) new obsidian.ExtraButtonComponent(head).setIcon('x').setTooltip(_t("Remove")).onClick(() => { r.targets.splice(k, 1); syncTo(); rer(); });
+        if (r.kind === 'file') buildLocPicker(p, dcard, { value: t.to || '', role: 'dest', dlId: dlFolders, onChange: (v) => { t.to = v; syncTo(); } });
+        else { const tx = new obsidian.TextComponent(dcard).setPlaceholder(_t("Destination folder")).setValue(t.to || ''); tx.onChange((v) => { t.to = v; syncTo(); }); tx.inputEl.setAttr('list', dlFolders); tx.inputEl.addClass('ffm-dest-input'); }
+        ruleDestOptions(dcard, t, { isNote: r.kind !== 'file', save: noop, rerender: rer });
+      });
+      syncTo();
+      cap(s4, _t("Only one destination can be Move; choosing Move on another one turns the others into Copy"));
+      s4.createEl('button', { cls: 'ffm-btn', text: _t("+ Add destination") }).onclick = () => { targets().push({ to: '', action: 'copy' }); rer(); };
+    }
+    // 5 執行方式
+    const s5 = sec(_t("Schedule & mode"));
+    const base = isBk ? (p.settings.backupInterval || { value: 10, unit: 'minute' }) : (p.settings.autoInterval || { value: 5, unit: 'minute' });
+    const def = isBk ? 10 : 5;
+    let num, unit;
+    const showC = () => { const on = !!r.interval && !r.interval.active && !r.interval.launch; num.inputEl.style.display = on ? '' : 'none'; unit.selectEl.style.display = on ? '' : 'none'; };
+    new Setting(s5).setName(isBk ? _t("Check interval") : _t("Search interval"))
+      .addDropdown((d) => {
+        d.addOption('follow', _t("Follow the setting above")).addOption('custom', _t("Custom"));
+        if (!isBk && r.kind !== 'file') d.addOption('active', _t("Active note only (the note being edited)"));
+        d.addOption('launch', _t("Only when Obsidian opens"));
+        d.setValue(!r.interval ? 'follow' : r.interval.active ? 'active' : r.interval.launch ? 'launch' : 'custom').onChange((v) => {
+          r.interval = v === 'custom' ? Object.assign({ value: def, unit: 'minute' }, r.interval && !r.interval.active && !r.interval.launch ? r.interval : {}) : v === 'active' ? { active: true } : v === 'launch' ? { launch: true } : null; showC();
+        });
+      })
+      .addText((t2) => { num = t2; t2.inputEl.type = 'number'; t2.inputEl.min = '1'; t2.setValue(String((r.interval && r.interval.value) || def)).onChange((v) => { r.interval = Object.assign({ unit: 'minute' }, r.interval, { value: Math.max(1, Number(v) || 1) }); }); })
+      .addDropdown((d) => { unit = d; autoUnits().forEach(([k2, l]) => d.addOption(k2, l)); d.setValue((r.interval && r.interval.unit) || 'minute').onChange((v) => { r.interval = Object.assign({ value: def }, r.interval, { unit: v }); }); });
+    showC();
+    new Setting(s5).setName(_t("Mode")).setDesc(_t("Manual rules only run when you press Run in the list"))
+      .addDropdown((d) => d.addOption('semi', _t("Semi-automatic (ask first)")).addOption('full', _t("Fully automatic")).addOption('manual', _t("Manual (run it yourself)")).setValue(r.mode === 'full' ? 'full' : r.mode === 'manual' ? 'manual' : 'semi').onChange((v) => { r.mode = v; }));
+    if (isBk) new Setting(s5).setName(_t("If the backup file exists"))
+      .addDropdown((d) => d.addOption('ask', _t("Ask (default)")).addOption('overwrite', _t("Overwrite")).addOption('skip', _t("Skip")).addOption('seq', _t("Add a number (1, 2, 3 …)")).addOption('version', _t("Keep both (add a time stamp)")).setValue(r.exists || 'ask').onChange((v) => { r.exists = v; }));
+    const wset = new Setting(s5).setName(_t("Time window")).setDesc(_t("Only run inside the time window"));
+    ruleWindowUI(s5, wset.controlEl, r, noop);
+    // 底部按鈕
+    const foot = el.createDiv({ cls: 'ffm-re-foot' });
+    new Setting(foot).addButton((b) => b.setButtonText(_t("Cancel")).onClick(() => this.close()))
+      .addButton((b) => b.setButtonText(_t("Save")).setCta().onClick(() => this.commit()));
+    el.scrollTop = top;
+  }
+  async commit() {
+    const s = this.p.settings, key = this.kind === 'backup' ? 'backupRules' : 'autoRules', list = s[key] || (s[key] = []);
+    if (this.isNew) list.push(this.r); else list[this.idx] = this.r;
+    await this.p.saveSettings(); this.p.startAutomation();
+    this.close(); this.tab.display();
+  }
 }
 class BackupPromptModal extends Modal {
   constructor(app, plugin, rule, files) { super(app); this.plugin = plugin; this.rule = rule; this.files = files; this.picked = new Set(files.map((_, i) => i)); this.done = false; }
@@ -23848,74 +27625,24 @@ Object.assign(FFMSettingTab.prototype, {
     new Setting(el).setName(_t("Check interval")).setDesc(_t("How often backup rules look for modified files. Each rule can follow this or use its own"))
       .addText((t2) => { t2.inputEl.type = 'number'; t2.inputEl.min = '1'; t2.setValue(String(s.backupInterval.value || 10)).onChange(async (v) => { s.backupInterval.value = Math.max(1, Number(v) || 1); await save(true); }); })
       .addDropdown((d) => { UNITS.forEach(([k, l]) => d.addOption(k, l)); d.setValue(s.backupInterval.unit || 'minute').onChange(async (v) => { s.backupInterval.unit = v; await save(true); }); });
-    new Setting(el).setName(_t("Run backup now")).setDesc(s.backupLastResult ? _t("Last result: ") + s.backupLastResult : _t("Has not run yet"))
-      .addButton((b) => b.setButtonText(_t("Run now")).onClick(async () => { await p.backupTick(true, true); this.display(); }));
+    new Setting(el).setName(_t("Back up all once now")).setDesc(s.backupLastResult ? _t("Last result: ") + s.backupLastResult : _t("Has not run yet"))
+      .addButton((b) => b.setButtonText(_t("Back up all once")).onClick(async () => { await p.backupTick(true, true); this.display(); }));
     new Setting(el).setName(_t("Backup rules")).setDesc(_t("Files modified since the rule was created (or last backed up) are copied. Source and destination can be vault folders or external paths added in the settings (writing needs the Write / Modify permission). Press ✓ to check a location"))
-      .addButton((b) => b.setButtonText(_t("Add rule")).setCta().onClick(async () => { (s.backupRules || (s.backupRules = [])).push({ id: uid(), enabled: true, note: '', sources: [{ path: '' }], dest: '', conds: [], match: 'all', mode: 'semi', exists: 'ask', interval: null, createdAt: Date.now() }); await save(); this.display(); }));
+      .addButton((b) => b.setButtonText(_t("Add rule")).setCta().onClick(() => new FFMRuleModal(this.app, this, 'backup', -1).open()));
+    const rlist = el.createDiv({ cls: 'ffm-rs-list' });
+    if (!(s.backupRules || []).length) rlist.createDiv({ cls: 'ffm-rs-empty', text: _t("No rules yet. Press \"Add rule\" to create one") });
     (s.backupRules || []).forEach((r, i) => {
-      const card = el.createDiv({ cls: 'ffm-rule-table' + (r.enabled === false ? ' is-off' : '') });
-      const cap = (cell, text) => cell.createDiv({ cls: 'ffm-rule-cap', text });
       const mv = (d) => async () => { const j = i + d; if (j < 0 || j >= s.backupRules.length) return; const [x] = s.backupRules.splice(i, 1); s.backupRules.splice(j, 0, x); await save(true); this.display(); };
-      const r1 = card.createDiv({ cls: 'ffm-rule-row ffm-rule-row1' });
-      r1.createDiv({ cls: 'ffm-rule-no', text: '#' + (i + 1) });
-      const c0 = r1.createDiv({ cls: 'ffm-rule-cell ffm-rule-toggle' }); cap(c0, _t("Switch"));
-      new obsidian.ToggleComponent(c0).setValue(r.enabled !== false).onChange(async (v) => { r.enabled = v; card.toggleClass('is-off', !v); await save(true); });
-      const c1 = r1.createDiv({ cls: 'ffm-rule-cell ffm-rule-note' }); cap(c1, _t("Rule name"));
-      new obsidian.TextComponent(c1).setPlaceholder(_t("Rule name")).setValue(r.note || '').onChange(async (v) => { r.note = v; await save(); });
-      const c2 = r1.createDiv({ cls: 'ffm-rule-cell ffm-rule-yaml' }); cap(c2, _t("When a file is modified and matches (optional)"));
-      if (!Array.isArray(r.ops)) r.ops = ruleOps(r);
-      (r.conds || (r.conds = [])).forEach((c, k) => {
-        if (k > 0) {
-          const j = c2.createEl('button', { cls: 'ffm-join-chip' });
-          const sync = () => { const or = r.ops[k - 1] === 'or'; j.setText(or ? _t("OR (or)") : _t("AND (and)")); j.toggleClass('is-or', or); j.toggleClass('is-and', !or); };
-          sync(); j.onclick = async () => { r.ops[k - 1] = r.ops[k - 1] === 'or' ? 'and' : 'or'; sync(); await save(); };
-        }
-        const line = c2.createDiv({ cls: 'ffm-rule-cond' });
-        new obsidian.DropdownComponent(line).addOptions(Object.fromEntries(BK_COND_TYPES.map(([k2, l]) => [k2, _t(l)]))).setValue(c.type || 'name').onChange(async (v) => { c.type = v; await save(); });
-        new obsidian.TextComponent(line).setPlaceholder(c.type === 'yaml' ? 'status=done, score>5, due<today' : c.type === 'ext' ? 'md, txt' : '').setValue(c.value || '').onChange(async (v) => { c.value = v; await save(); });
-        new obsidian.ExtraButtonComponent(line).setIcon('x').setTooltip(_t("Remove")).onClick(async () => { r.conds.splice(k, 1); r.ops.splice(Math.max(0, k - 1), 1); await save(); this.display(); });
-      });
-      const foot = c2.createDiv({ cls: 'ffm-rule-cond ffm-rule-foot' });
-      foot.createEl('button', { cls: 'ffm-btn', text: _t("+ Add condition") }).onclick = async () => { r.conds.push({ type: 'name', value: '' }); r.ops.push('and'); await save(); this.display(); };
-      const act = r1.createDiv({ cls: 'ffm-rule-actions' });
-      new obsidian.ExtraButtonComponent(act).setIcon('arrow-up').setTooltip(_t("Move up")).onClick(mv(-1));
-      new obsidian.ExtraButtonComponent(act).setIcon('arrow-down').setTooltip(_t("Move down")).onClick(mv(1));
-      new obsidian.ExtraButtonComponent(act).setIcon('copy').setTooltip(_t("Duplicate this rule")).onClick(async () => { s.backupRules.splice(i + 1, 0, JSON.parse(JSON.stringify(Object.assign({}, r, { id: uid(), note: (r.note || '') + ' 2', createdAt: Date.now() })))); await save(true); this.display(); });
-      new obsidian.ExtraButtonComponent(act).setIcon('trash').setTooltip(_t("Delete this rule")).onClick(async () => { s.backupRules.splice(i, 1); await save(true); this.display(); });
-      // 第二行：備份來源（可多個）、存放備份的路徑
-      const r2 = card.createDiv({ cls: 'ffm-rule-row ffm-rule-row2' });
-      const d1 = r2.createDiv({ cls: 'ffm-rule-cell' }); cap(d1, _t("Folders / files to back up"));
-      (r.sources || (r.sources = [])).forEach((src, k) => {
-        const line = d1.createDiv({ cls: 'ffm-rule-cond' });
-        buildLocPicker(p, line, { value: src.path || '', role: 'source', dlId: dl.id, onChange: async (v) => { src.path = v; await save(true); } });
-        if (r.sources.length > 1) new obsidian.ExtraButtonComponent(line).setIcon('x').setTooltip(_t("Remove")).onClick(async () => { r.sources.splice(k, 1); await save(true); this.display(); });
-      });
-      d1.createEl('button', { cls: 'ffm-btn', text: _t("+ Add path") }).onclick = async () => { r.sources.push({ path: '' }); await save(); this.display(); };
-      d1.createDiv({ cls: 'ffm-rule-cap', text: _t("Exclude (one per line: sub-folder, sub-file, name, or a pattern with * ?)") });
-      new obsidian.TextAreaComponent(d1).setPlaceholder('Templates\nArchive/*\n*.tmp').setValue(r.exclude || '').onChange(async (v) => { r.exclude = v; await save(); });
-      const d2 = r2.createDiv({ cls: 'ffm-rule-cell' }); cap(d2, _t("Save the backups in"));
-      buildLocPicker(p, d2, { value: r.dest || '', role: 'dest', dlId: dl.id, onChange: async (v) => { r.dest = v; await save(true); } });
-      ruleDestOptions(d2, r, { isNote: false, backup: true, save, rerender: () => this.display() });
-      // 第三行：檢查間隔、模式、檔案已存在時
-      const r3 = card.createDiv({ cls: 'ffm-rule-row ffm-rule-row3' });
-      const e1 = r3.createDiv({ cls: 'ffm-rule-cell ffm-rule-interval' }); cap(e1, _t("Check interval"));
-      const line = e1.createDiv({ cls: 'ffm-rule-cond' });
-      let num, unit;
-      const showC = () => { const on = !!r.interval && !r.interval.launch; num.inputEl.style.display = on ? '' : 'none'; unit.selectEl.style.display = on ? '' : 'none'; };
-      new obsidian.DropdownComponent(line).addOption('follow', _t("Follow the setting above")).addOption('custom', _t("Custom")).addOption('launch', _t("Only when Obsidian opens")).setValue(!r.interval ? 'follow' : r.interval.launch ? 'launch' : 'custom')
-        .onChange(async (v) => { r.interval = v === 'custom' ? Object.assign({ value: 10, unit: 'minute' }, r.interval && !r.interval.launch ? r.interval : {}) : v === 'launch' ? { launch: true } : null; showC(); await save(true); });
-      num = new obsidian.TextComponent(line); num.inputEl.type = 'number'; num.inputEl.min = '1'; num.setValue(String((r.interval && r.interval.value) || 10)).onChange(async (v) => { r.interval = Object.assign({ unit: 'minute' }, r.interval, { value: Math.max(1, Number(v) || 1) }); await save(true); });
-      unit = new obsidian.DropdownComponent(line); UNITS.forEach(([k2, l]) => unit.addOption(k2, l)); unit.setValue((r.interval && r.interval.unit) || 'minute').onChange(async (v) => { r.interval = Object.assign({ value: 10 }, r.interval, { unit: v }); await save(true); });
-      showC();
-      const e2 = r3.createDiv({ cls: 'ffm-rule-cell' }); cap(e2, _t("Mode"));
-      let runBtn;
-      new obsidian.DropdownComponent(e2).addOption('semi', _t("Semi-automatic (ask first)")).addOption('full', _t("Fully automatic")).addOption('manual', _t("Manual (run it yourself)")).setValue(r.mode === 'full' ? 'full' : r.mode === 'manual' ? 'manual' : 'semi').onChange(async (v) => { r.mode = v; if (runBtn) runBtn.style.display = v === 'manual' ? '' : 'none'; await save(true); });
-      runBtn = e2.createEl('button', { cls: 'ffm-btn mod-cta', text: _t("Run") }); runBtn.style.display = r.mode === 'manual' ? '' : 'none';
-      runBtn.onclick = () => this.plugin.runBackupRuleNow(i);
-      const e3 = r3.createDiv({ cls: 'ffm-rule-cell' }); cap(e3, _t("If the backup file exists"));
-      new obsidian.DropdownComponent(e3).addOption('ask', _t("Ask (default)")).addOption('overwrite', _t("Overwrite")).addOption('skip', _t("Skip")).addOption('seq', _t("Add a number (1, 2, 3 …)")).addOption('version', _t("Keep both (add a time stamp)")).setValue(r.exists || 'ask').onChange(async (v) => { r.exists = v; await save(); });
-      const e4 = r3.createDiv({ cls: 'ffm-rule-cell' }); cap(e4, _t("Time window"));
-      ruleWindowUI(card, e4, r, save);
+      const ex = String(r.exclude || '').split('\n').filter((x) => x.trim()).length;
+      const EX = { ask: _t("Ask (default)"), overwrite: _t("Overwrite"), skip: _t("Skip"), seq: _t("Add a number (1, 2, 3 …)"), version: _t("Keep both (add a time stamp)") };
+      const win = ruleWindowText(r);
+      ruleSummaryCard(rlist, { r, no: i + 1, save: () => save(true), onEdit: () => new FFMRuleModal(this.app, this, 'backup', i).open(), onUp: mv(-1), onDown: mv(1),
+        onCopy: async () => { s.backupRules.splice(i + 1, 0, JSON.parse(JSON.stringify(Object.assign({}, r, { id: uid(), note: (r.note || '') + ' 2', createdAt: Date.now() })))); await save(true); this.display(); },
+        onDel: async () => { s.backupRules.splice(i, 1); await save(true); this.display(); }, onRun: () => p.runBackupRuleNow(i),
+        rows: [[_t("Conditions"), backupCondLines(r)], [_t("Folders / files to back up"), (r.sources || []).map((x) => x.path || _t("(not set)")).concat(ex ? [_t("Excluding {0} pattern(s)", ex)] : [])],
+          [_t("Save the backups in"), r.dest || _t("(not set)")],
+          [_t("Schedule & mode"), [ruleIntervalText(r, s.backupInterval) + (win ? ' · ' + _t("Time window") + ': ' + win : ''), _t("If the backup file exists") + ': ' + (EX[r.exists || 'ask'] || '')]],
+          [_t("Run history"), ruleStatText(p, r.id)]] });
     });
   },
 });
@@ -23929,7 +27656,7 @@ const ATTACH_DEFAULT_TYPES = () => [
   { id: 'docs', name: 'Documents', exts: 'pdf, doc, docx, ppt, pptx, xls, xlsx, odt, ods, odp, rtf, epub' },
   { id: 'archives', name: 'Archives', exts: 'zip, rar, 7z, tar, gz, bz2, xz' },
 ];
-const ATTACH_COLS = [['num', 'No.'], ['name', 'Name'], ['format', 'Format'], ['tags', 'Tags'], ['desc', 'Description'], ['path', 'Path'], ['size', 'Size'], ['mtime', 'Modified']];
+const ATTACH_COLS = [['num', 'No.'], ['name', 'Name'], ['format', 'Format'], ['tags', 'Tags'], ['count', 'Count'], ['desc', 'Description'], ['path', 'Path'], ['size', 'Size'], ['mtime', 'Modified']];
 const attColLabel = (l) => _t(l === 'Tags' ? 'Categories' : l);
 // 拖動文件到筆記時的連結格式（可用 {name} {stem} {ext} {path}）
 const DEFAULT_LINK_FORMATS = { image: '![{stem}]({path})', video: '[{name}]({path})', audio: '[{name}]({path})', note: '[{stem}]({path})', pdf: '[{name}]({path})', other: '[{name}]({path})' };
@@ -23942,8 +27669,8 @@ Object.assign(FocusFileManagerPlugin.prototype, {
     if (!this.settings.attachExternal) return [];
     if (this._attExt && !force) return this._attExt;
     const out = [];
-    for (const en of this.extList()) {
-      if (extIsWeb(en) || !HAS_NODE) continue;
+    for (const en of this.extAll()) {
+      if (extIsWeb(en) || !HAS_NODE || extMountedRelOf(this, en)) continue; // 已掛載的資料夾本來就在庫內，不重複列出
       const walk = async (rel, d) => {
         if (out.length > 5000 || d > 8) return;
         let items = []; try { items = await EXT_FS.list(en, rel); } catch (e) { return; }
@@ -24206,9 +27933,9 @@ function attAutoFit(panel, key) {
   panel.render();
 }
 class AttachPanel {
-  constructor(plugin, host) { this.plugin = plugin; this.host = host; this.sel = new Set(); this.query = ''; this.limit = 400; this.extra = []; this.last = null; }
+  constructor(plugin, host) { this.plugin = plugin; this.host = host; this.sel = new Set(); this.refOpen = new Set(); this.selectMode = false; this.query = ''; this.limit = 400; this.extra = []; this.last = null; }
   get s() { return this.viewSettings ? this.viewSettings() : surfaceSettings(this.plugin, this.standalone); }
-  cfg() { const s = this.s; if (!s.attach) s.attach = {}; return Object.assign(s.attach, { view: s.attach.view || 'path', layout: s.attach.layout || 'thumb', filter: s.attach.filter || 'images', cols: s.attach.cols || { num: true, name: true, format: true, tags: true, desc: false, path: false, size: true, mtime: false } }); }
+  cfg() { const s = this.s; if (!s.attach) s.attach = {}; const c = Object.assign(s.attach, { view: s.attach.view || 'path', layout: s.attach.layout || 'thumb', filter: s.attach.filter || 'images', cols: s.attach.cols || { num: true, name: true, format: true, tags: true, count: true, desc: false, path: false, size: true, mtime: false } }); if (c.cols.count === undefined) c.cols.count = true; return c; }
   visibleItems() {
     const p = this.plugin, c = this.cfg();
     let list = p.attachItems(c.filter, this.extra);
@@ -24221,7 +27948,7 @@ class AttachPanel {
         return it.name.toLowerCase().includes(t) || it.path.toLowerCase().includes(t) || (m.desc || '').toLowerCase().includes(t) || (m.tags || []).some((x) => x.toLowerCase().includes(t)) || it.ext === t;
       }); });
     }
-    return list.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
+    return list.sort((a, b) => collate(a.path, b.path, { numeric: true, sensitivity: 'base' }));
   }
   render() {
     const host = this.host, p = this.plugin, c = this.cfg();
@@ -24262,13 +27989,20 @@ class AttachPanel {
     const c = this.cfg(), m = new Menu();
     ATTACH_COLS.forEach(([k, l]) => m.addItem((i) => i.setTitle(attColLabel(l)).setChecked(!!c.cols[k]).onClick(() => { c.cols[k] = !c.cols[k]; this.plugin.saveSoon(); this.render(); })));
     m.addSeparator();
+    m.addItem((i) => i.setTitle(_t("Columns: show and position…")).setIcon('columns-3').onClick(() => this.openColumns()));
     m.addItem((i) => i.setTitle(_t("Manage categories…")).setIcon('folder-cog').onClick(() => this.manageCats()));
     m.showAtMouseEvent(e);
   }
   manageCats() { new AttachCatModal(this.plugin.app, this.plugin, [], () => this.render()).open(); }
   colField() { return 'colW'; }
-  colW() { return Object.assign({ num: 46, name: 280, format: 64, tags: 150, desc: 220, path: 240, size: 80, mtime: 140 }, this.cfg()[this.colField()] || {}); }
-  visCols() { const c = this.cfg().cols; return ATTACH_COLS.filter(([k]) => c[k]); }
+  colW() { return Object.assign({ num: 46, name: 280, format: 64, tags: 150, count: 72, desc: 220, path: 240, size: 80, mtime: 140 }, this.cfg()[this.colField()] || {}); }
+  visCols() { const c = this.cfg().cols, order = this.colOrderNow(); return order.map((k) => ATTACH_COLS.find((x) => x[0] === k)).filter((x) => x && c[x[0]]); }
+  colDefs() { return ATTACH_COLS.map(([k, l]) => [k, attColLabel(l), k === 'name']); }
+  colDefaultHidden() { return new Set(['desc', 'path', 'mtime']); }
+  colOrderNow() { return colLayoutOf(this.cfg(), ATTACH_COLS.map((x) => x[0])); }
+  colHiddenNow() { const c = this.cfg().cols; return new Set(ATTACH_COLS.map((x) => x[0]).filter((k) => !c[k])); }
+  applyColLayout(order, hidden) { const c = this.cfg(); c.colOrder = order.slice(); ATTACH_COLS.forEach(([k]) => { c.cols[k] = !hidden.has(k); }); this.plugin.saveSoon(); this.render(); }
+  openColumns() { new ColumnsModal(this.plugin.app, this).open(); }
   tpl() { const w = this.colW(); return this.visCols().map(([k]) => w[k] + 'px').join(' '); }
   totalW() { const w = this.colW(); return this.visCols().reduce((a, [k]) => a + w[k], 0) + 20; }
   isCards() { return ['grid', 'single'].includes(this.cfg().layout); }
@@ -24312,19 +28046,33 @@ class AttachPanel {
       list.forEach((it) => { const ts = meta(it.key).tags || []; (ts.length ? ts : [_t("Uncategorized")]).forEach((g) => (groups.get(g) || groups.set(g, []).get(g)).push(it)); });
       (this.s.attachCats || []).forEach((cat) => { if (!groups.has(cat.name)) groups.set(cat.name, []); });
     } else list.forEach((it) => (groups.get(it.folder) || groups.set(it.folder, []).get(it.folder)).push(it));
-    const keys = [...groups.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const keys = [...groups.keys()].sort((a, b) => collate(a, b, { numeric: true }));
     let n = 0;
     const order = [], seen = new Set();
     for (const g of keys) {
       const items = groups.get(g);
       const gk = c.view + '::' + g, isOpen = open[gk] !== false;
       const gh = body.createDiv({ cls: 'ffm-att-group' });
-      setIcon(gh.createSpan({ cls: 'ffm-att-chev' }), isOpen ? 'chevron-down' : 'chevron-right');
+      const chev = gh.createSpan({ cls: 'ffm-att-chev' }); setIcon(chev, isOpen ? 'chevron-down' : 'chevron-right');
+      chev.setAttr('aria-label', isOpen ? _t("Collapse") : _t("Expand"));
       const gic = gh.createSpan({ cls: 'ffm-att-gicon' }); setIcon(gic, c.view === 'category' ? 'tag' : 'folder');
       const gnm = gh.createSpan({ cls: 'ffm-att-gname', text: g });
       if (c.view === 'category') { const gc = p.attachCatColor(g); if (gc.fg || gc.bg) { if (gc.fg) { gic.style.color = gc.fg; gnm.style.color = gc.fg; } if (gc.bg) gh.style.background = gc.bg; gh.style.boxShadow = `inset 3px 0 0 ${gc.fg || gc.bg}`; } }
       gh.createSpan({ cls: 'ffm-att-gcount', text: String(items.length) });
-      gh.onclick = () => { open[gk] = !isOpen; p.saveSoon(); this.renderBody(); };
+      // 點箭頭才展開／收合；點資料夾（或分類）本身是選取，裡面的附件會一起被選取
+      const gkeys = items.map((x) => x.key), gAll = gkeys.length > 0 && gkeys.every((k) => this.sel.has(k));
+      if (gAll) gh.addClass('is-selected');
+      const toggleOpen = () => { open[gk] = !isOpen; p.saveSoon(); this.renderBody(); };
+      chev.addEventListener('click', (e) => { e.stopPropagation(); toggleOpen(); });
+      chev.addEventListener('dblclick', (e) => e.stopPropagation());
+      gh.onclick = (e) => {
+        if (!gkeys.length) return;
+        if (e.ctrlKey || e.metaKey || e.shiftKey || this.selectMode) { const s2 = new Set(this.sel); gkeys.forEach((k) => (gAll ? s2.delete(k) : s2.add(k))); this.sel = s2; if (this.selectMode && !s2.size) this.selectMode = false; }
+        else this.sel = new Set(gkeys);
+        this.last = gkeys[0]; this.anchor = gkeys[0]; this.renderBody();
+      };
+      gh.ondblclick = () => toggleOpen();
+      gh.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); if (!gkeys.length) return; if (!gAll) { this.sel = new Set(gkeys); this.renderBody(); } this.menu(e, items[0]); });
       if (!isOpen) continue;
       const cardMode = c.layout === 'grid' || c.layout === 'single';
       const host = cardMode ? body.createDiv({ cls: 'ffm-att-cards is-' + c.layout }) : body;
@@ -24339,7 +28087,7 @@ class AttachPanel {
           const pic = row.createDiv({ cls: 'ffm-att-pic' });
           const k = ATT_KIND[it.ext];
           if (k === 'image') { const im = pic.createEl('img'); p.setAttachThumb(im, it, () => { im.remove(); setIcon(pic, extFileIcon(it.name)); }); }
-          else if (k === 'video' && it.file) { const v = pic.createEl('video'); v.preload = 'metadata'; v.muted = true; v.src = p.app.vault.getResourcePath(it.file) + '#t=0.1'; v.onerror = () => { v.remove(); setIcon(pic, 'film'); }; }
+          else if (k === 'video' && it.file) { const v = pic.createEl('video'); v.preload = 'metadata'; v.muted = true; lazySrc(v, p.app.vault.getResourcePath(it.file) + '#t=0.1'); v.onerror = () => { v.remove(); setIcon(pic, 'film'); }; }
           else setIcon(pic, extFileIcon(it.name));
           row.createDiv({ cls: 'ffm-att-cap', text: it.name });
           row.setAttr('title', it.path);
@@ -24354,6 +28102,15 @@ class AttachPanel {
         }
         if (c.cols.format) row.createDiv({ cls: 'ffm-att-cell', text: it.ext });
         if (c.cols.tags) { const tc = row.createDiv({ cls: 'ffm-att-cell ffm-att-tags' }); (m.tags || []).forEach((t) => { const ch = tc.createSpan({ cls: 'ffm-att-tag', text: '#' + t }); p.paintCat(ch, t, { ring: true }); ch.onclick = (e) => { e.stopPropagation(); this.query = '#' + t; this.searchOn = true; this.render(); }; }); }
+        if (c.cols.count) {
+          const refs = it.file ? p.attachRefs().get(it.path) || [] : null, tot = refs ? refs.reduce((a, x) => a + x.n, 0) : 0, cc = row.createDiv({ cls: 'ffm-att-cell ffm-att-count' });
+          if (refs && tot) {
+            const isOpen = this.refOpen.has(it.key), tg = cc.createSpan({ cls: 'ffm-files-toggle' + (isOpen ? ' is-open' : '') }); setIcon(tg, isOpen ? 'chevron-up' : 'chevron-down');
+            cc.createSpan({ text: String(tot) }); cc.addClass('is-link'); cc.setAttr('aria-label', _t("Show the notes that use this file"));
+            cc.addEventListener('click', (e) => { e.stopPropagation(); if (this.refOpen.has(it.key)) this.refOpen.delete(it.key); else this.refOpen.add(it.key); this.renderBody(); });
+            cc.addEventListener('dblclick', (e) => e.stopPropagation());
+          } else cc.setText(refs ? '0' : '');
+        }
         if (c.cols.desc) row.createDiv({ cls: 'ffm-att-cell', text: m.desc || '' });
         if (c.cols.path) row.createDiv({ cls: 'ffm-att-cell', text: it.path });
         if (c.cols.size) row.createDiv({ cls: 'ffm-att-cell', text: it.size ? p.fmtSize(it.size) : '' });
@@ -24363,7 +28120,8 @@ class AttachPanel {
         row.addEventListener('mousedown', (e) => { if (e.shiftKey) e.preventDefault(); });
         row.onclick = (e) => {
           const ord = this.order || list, from = this.anchor || this.last;
-          if (e.ctrlKey || e.metaKey) { if (this.sel.has(it.key)) this.sel.delete(it.key); else this.sel.add(it.key); this.anchor = it.key; }
+          if (this.selectMode && !e.shiftKey) { if (this.sel.has(it.key)) this.sel.delete(it.key); else this.sel.add(it.key); this.anchor = it.key; if (!this.sel.size) this.selectMode = false; }
+          else if (e.ctrlKey || e.metaKey) { if (this.sel.has(it.key)) this.sel.delete(it.key); else this.sel.add(it.key); this.anchor = it.key; }
           else if (e.shiftKey && from) {
             const a = ord.findIndex((x) => x.key === from), b = ord.findIndex((x) => x.key === it.key);
             this.sel = a >= 0 && b >= 0 ? new Set(ord.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.key)) : new Set([it.key]);
@@ -24379,15 +28137,35 @@ class AttachPanel {
           if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'copy'; e.dataTransfer.setData('text/plain', p.dragAttach.map((x) => x.path).join('\n')); }
         });
         row.addEventListener('dragend', () => { p.dragAttach = null; });
+        if (!cardMode && c.cols.count && it.file && this.refOpen.has(it.key)) {
+          const box = body.createDiv({ cls: 'ffm-att-refs' });
+          (p.attachRefs().get(it.path) || []).forEach((r) => {
+            const f = p.app.vault.getAbstractFileByPath(r.path); if (!(f instanceof TFile)) return;
+            const line = box.createDiv({ cls: 'ffm-att-ref' });
+            setIcon(line.createSpan({ cls: 'ffm-att-ref-ic' }), extFileIcon(f.name));
+            line.createSpan({ cls: 'ffm-att-ref-name', text: f.extension === 'md' ? f.basename : f.name });
+            const dir = parentPath(f.path); if (dir && dir !== '/') line.createSpan({ cls: 'ffm-att-ref-dir', text: dir });
+            if (r.n > 1) line.createSpan({ cls: 'ffm-att-ref-n', text: '×' + r.n });
+            line.addEventListener('click', (e) => { e.stopPropagation(); p.app.workspace.getLeaf(e.ctrlKey || e.metaKey ? 'tab' : false).openFile(f); });
+            line.addEventListener('dblclick', (e) => e.stopPropagation());
+          });
+        }
       }
     }
     this.order = order;
     if (!list.length) body.createDiv({ cls: 'ffm-empty', text: _t("No attachments") });
-    if (n > shown) body.createEl('button', { cls: 'ffm-btn', text: _t("Show more ({0} left)", n - shown) }).onclick = () => { this.limit += 400; this.renderBody(); };
+    if (this._io) { this._io.disconnect(); this._io = null; }
+    if (n > shown) {
+      const more = body.createEl('button', { cls: 'ffm-btn', text: _t("Show more ({0} left)", n - shown) });
+      const load = () => { const sc = this.scroller, top = sc ? sc.scrollTop : 0; this.limit += 400; this.renderBody(); if (sc) sc.scrollTop = top; };
+      more.onclick = load;
+      if (typeof IntersectionObserver !== 'undefined') { this._io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { this._io.disconnect(); load(); } }, { rootMargin: '500px' }); this._io.observe(more); }
+    }
   }
   decorateRow(row) {
     const cs = this.cfg().colStyle || {}, cols = this.visCols();
-    cols.forEach(([k], i) => { const cell = row.children[i]; if (cell) attCellStyle(cell, k, cs[k] || {}, false); });
+    const c = this.cfg().cols, vis = cols.map((x) => x[0]), def = ATTACH_COLS.map((x) => x[0]).filter((k) => c[k]);
+    def.forEach((k, i) => { const cell = row.children[i]; if (cell) { attCellStyle(cell, k, cs[k] || {}, false); cell.style.order = String(vis.indexOf(k)); } });
     row.style.alignItems = cols.some(([k]) => cs[k] && cs[k].wrap) ? 'start' : '';
   }
   open(it, how) {
@@ -24399,6 +28177,9 @@ class AttachPanel {
   preview(it) { return this.canPreview(it) && attachPreview(this.plugin, it, (how) => this.open(it, how)); }
   activate(it) { if (!this.preview(it)) this.open(it); }
   selectedItems() { return (this.lastList || []).filter((x) => this.sel.has(x.key)); }
+  enterSelectMode(it) { this.selectMode = true; if (it) { this.sel = new Set([...this.sel, it.key]); this.last = it.key; this.anchor = it.key; } this.renderBody(); }
+  exitSelectMode() { this.selectMode = false; this.sel = new Set(); this.renderBody(); }
+  selectAll() { this.sel = new Set((this.order || this.lastList || []).map((x) => x.key)); this.renderBody(); }
   menu(e, it) {
     const p = this.plugin, m = new Menu();
     p.renderContextMenu(m, p.attachMenuRegistry(this, e, it), {}, [], e, 'attach');
@@ -24408,6 +28189,7 @@ class AttachPanel {
     const list = this.order || this.lastList || [];
     if (!list.length) return;
     const idx = this.last ? list.findIndex((x) => x.key === this.last) : -1;
+    if (e.key === 'Escape' && this.selectMode) { this.exitSelectMode(); return; }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = list[Math.max(0, Math.min(list.length - 1, idx + (e.key === 'ArrowDown' ? 1 : -1)))]; this.sel = new Set([n.key]); this.last = n.key; this.renderBody(); }
     else if (e.key === 'Enter' && idx >= 0) this.activate(list[idx]);
   }
@@ -24416,6 +28198,15 @@ PANEL_FACTORIES.attach = (plugin, host) => new AttachPanel(plugin, host);
 Object.assign(FFMSettingTab.prototype, {
   renderAttachSettings(el) {
     const p = this.plugin, s = p.settings;
+    {
+      const ve = (s.videoEdit = s.videoEdit || {});
+      const st = new Setting(el).setName(_t("ffmpeg path (video editing)")).setDesc(_t("Leave empty to find ffmpeg automatically (PATH and common install folders)"));
+      st.addText((t2) => t2.setPlaceholder('ffmpeg').setValue(ve.ffmpegPath || '').onChange(async (v) => { ve.ffmpegPath = v.trim(); p._ffOk = null; await p.saveSettings(); }));
+      st.addButton((b) => b.setButtonText(_t("Choose…")).onClick(async () => { if (await p.pickFfmpeg()) this.display(); }));
+      st.addButton((b) => b.setButtonText(_t("Test")).onClick(() => { p._ffOk = null; new Notice(p.ffmpegPath() ? _t("ffmpeg found") : _t("ffmpeg was not found")); }));
+      new Setting(el).setName(_t("Font for video text")).setDesc(_t("Path of a font file used when adding text to a video. Empty = a system font with Chinese / Japanese characters is picked automatically"))
+        .addText((t2) => t2.setValue(ve.font || '').onChange(async (v) => { ve.font = v.trim(); await p.saveSettings(); }));
+    }
     new Setting(el).setName(_t("Include external paths")).setDesc(_t("Also list attachments found in your external paths (local folders only). Off by default"))
       .addToggle((t2) => t2.setValue(!!s.attachExternal).onChange(async (v) => { s.attachExternal = v; p._attExt = null; await p.saveSettings(); }));
     new Setting(el).setName(_t("Attachment types")).setDesc(_t("Extensions of each group, separated by commas. Add your own groups if you need more"))
@@ -24796,6 +28587,247 @@ IE.OPS = {
     IE.drawWatermark(IE.ctx(o), o.width, o.height, p, img); return o;
   },
 };
+/* ==== [Image editor] 新增運算：透視、放大、去浮水印、濾鏡、黑白、模糊、像素化、圓角、邊框、透明、貼圖 ==== */
+IE.padEdge = (c, pad) => { // 把圖片向外延伸 pad 像素（用邊緣像素複製），避免模糊時邊緣變暗
+  const W = c.width, H = c.height, o = IE.mk(W + pad * 2, H + pad * 2), x = IE.ctx(o);
+  x.drawImage(c, pad, pad);
+  x.drawImage(c, 0, 0, W, 1, pad, 0, W, pad); x.drawImage(c, 0, H - 1, W, 1, pad, H + pad, W, pad);
+  x.drawImage(c, 0, 0, 1, H, 0, pad, pad, H); x.drawImage(c, W - 1, 0, 1, H, W + pad, pad, pad, H);
+  x.drawImage(c, 0, 0, 1, 1, 0, 0, pad, pad); x.drawImage(c, W - 1, 0, 1, 1, W + pad, 0, pad, pad);
+  x.drawImage(c, 0, H - 1, 1, 1, 0, H + pad, pad, pad); x.drawImage(c, W - 1, H - 1, 1, 1, W + pad, H + pad, pad, pad);
+  return o;
+};
+IE.cropOf = (c, x, y, w, h) => { const o = IE.mk(w, h); IE.ctx(o).drawImage(c, x, y, w, h, 0, 0, w, h); return o; };
+// 4 點求投影矩陣：把輸出矩形 (0,0)(W,0)(W,H)(0,H) 對應到來源四邊形
+IE.homography = (W, H, q) => {
+  const u = [[0, 0], [W, 0], [W, H], [0, H]], A = [];
+  for (let i = 0; i < 4; i++) {
+    const [uu, vv] = u[i], [x, y] = q[i];
+    A.push([uu, vv, 1, 0, 0, 0, -x * uu, -x * vv, x]); A.push([0, 0, 0, uu, vv, 1, -y * uu, -y * vv, y]);
+  }
+  for (let c = 0; c < 8; c++) {
+    let m = c; for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[m][c])) m = r;
+    [A[c], A[m]] = [A[m], A[c]]; const d = A[c][c] || 1e-12;
+    for (let k = c; k < 9; k++) A[c][k] /= d;
+    for (let r = 0; r < 8; r++) if (r !== c) { const f = A[r][c]; if (f) for (let k = c; k < 9; k++) A[r][k] -= f * A[c][k]; }
+  }
+  return A.map((r) => r[8]);
+};
+IE.lumaOf = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+IE.PRESETS = { // 濾鏡：色彩矩陣(rgb 乘數)、對比、飽和、褪色(提黑)、陰影／亮部色調、暈影
+  vivid: { sat: 0.35, ct: 0.12 }, warm: { m: [1.08, 1.0, 0.9] }, cool: { m: [0.92, 1.0, 1.1] },
+  vintage: { sepia: 0.35, fade: 0.1, m: [1.04, 1.0, 0.92], vig: 0.35, sat: -0.1 }, fade: { fade: 0.16, sat: -0.2, ct: -0.05 },
+  drama: { ct: 0.3, sat: -0.15, vig: 0.3 }, sepia: { sepia: 1 }, noir: { gray: 1, ct: 0.25, vig: 0.4 },
+  cinema: { ct: 0.12, shadow: [0, 38, 52], high: [255, 170, 90], tone: 0.28 }, sunset: { m: [1.12, 1.02, 0.88], high: [255, 120, 160], tone: 0.15, sat: 0.1 },
+  cyanotype: { gray: 1, duo: [[8, 30, 70], [190, 235, 250]] }, polaroid: { fade: 0.1, m: [1.05, 1.02, 0.94], shadow: [10, 40, 30], tone: 0.15, vig: 0.2, ct: -0.05 },
+  matte: { fade: 0.2, ct: -0.1, sat: -0.1 }, pop: { ct: 0.2, sat: 0.5 },
+};
+IE.filterData = (img, p) => {
+  const d = img.data, W = img.width, H = img.height, a = IE.clamp((p.amount == null ? 100 : p.amount) / 100, 0, 1), P = IE.PRESETS[p.name] || {};
+  const vig = (p.vignette == null ? (P.vig || 0) * 100 : p.vignette) / 100, grain = (p.grain || 0) / 100, m = P.m || [1, 1, 1];
+  const sh = P.shadow, hi = P.high, tone = P.tone || 0, duo = P.duo;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4; let r = d[i], g = d[i + 1], b = d[i + 2];
+    const r0 = r, g0 = g, b0 = b;
+    if (P.sepia) { const s = P.sepia, nr = 0.393 * r + 0.769 * g + 0.189 * b, ng = 0.349 * r + 0.686 * g + 0.168 * b, nb = 0.272 * r + 0.534 * g + 0.131 * b; r += (nr - r) * s; g += (ng - g) * s; b += (nb - b) * s; }
+    r *= m[0]; g *= m[1]; b *= m[2];
+    if (P.gray) { const l = IE.lumaOf(r, g, b); r = g = b = l; }
+    if (P.sat) { const l = IE.lumaOf(r, g, b), k = 1 + P.sat; r = l + (r - l) * k; g = l + (g - l) * k; b = l + (b - l) * k; }
+    if (P.ct) { const k = 1 + P.ct; r = (r - 128) * k + 128; g = (g - 128) * k + 128; b = (b - 128) * k + 128; }
+    if (P.fade) { const f = P.fade * 255; r = r * (1 - P.fade) + f; g = g * (1 - P.fade) + f; b = b * (1 - P.fade) + f; }
+    if (duo) { const l = IE.clamp(IE.lumaOf(r, g, b) / 255, 0, 1); r = duo[0][0] + (duo[1][0] - duo[0][0]) * l; g = duo[0][1] + (duo[1][1] - duo[0][1]) * l; b = duo[0][2] + (duo[1][2] - duo[0][2]) * l; }
+    else if (sh && hi) { const l = IE.clamp(IE.lumaOf(r, g, b) / 255, 0, 1), s = (1 - l) * tone, h = l * tone; r = r * (1 - s - h) + sh[0] * s + hi[0] * h; g = g * (1 - s - h) + sh[1] * s + hi[1] * h; b = b * (1 - s - h) + sh[2] * s + hi[2] * h; }
+    else if (hi && tone) { const l = IE.clamp(IE.lumaOf(r, g, b) / 255, 0, 1) * tone; r = r * (1 - l) + hi[0] * l; g = g * (1 - l) + hi[1] * l; b = b * (1 - l) + hi[2] * l; }
+    if (vig) { const dx = (x / W - 0.5) * 2, dy = (y / H - 0.5) * 2, v = 1 - vig * Math.pow(Math.min(1, (dx * dx + dy * dy) / 2), 1.2); r *= v; g *= v; b *= v; }
+    if (grain) { const n = (Math.random() - 0.5) * 70 * grain; r += n; g += n; b += n; }
+    d[i] = IE.clamp(r0 + (r - r0) * a, 0, 255); d[i + 1] = IE.clamp(g0 + (g - g0) * a, 0, 255); d[i + 2] = IE.clamp(b0 + (b - b0) * a, 0, 255);
+  }
+  return img;
+};
+IE.PALETTES = { gameboy: ['#0f380f', '#306230', '#8bac0f', '#9bbc0f'], gray4: ['#000000', '#555555', '#aaaaaa', '#ffffff'], cga: ['#000000', '#55ffff', '#ff55ff', '#ffffff'],
+  pico8: ['#000000', '#1d2b53', '#7e2553', '#008751', '#ab5236', '#5f574f', '#c2c3c7', '#fff1e8', '#ff004d', '#ffa300', '#ffec27', '#00e436', '#29adff', '#83769c', '#ff77a8', '#ffccaa'] };
+IE.BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+IE.quantData = (img, p) => { // 色數縮減：固定調色盤或每色階數；可選 Bayer 抖動
+  const d = img.data, W = img.width, pal = p.palette && IE.PALETTES[p.palette] ? IE.PALETTES[p.palette].map((h) => IE.rgbOf(h)) : null, lv = Math.max(2, Math.round(p.levels || 0)), dz = p.dither ? 40 : 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const px = (i / 4) % W, py = Math.floor(i / 4 / W), t = dz ? (IE.BAYER[py & 3][px & 3] / 16 - 0.5) * dz : 0;
+    let r = d[i] + t, g = d[i + 1] + t, b = d[i + 2] + t;
+    if (pal) { let best = 0, bd = 1e12; for (let k = 0; k < pal.length; k++) { const q = pal[k], e = (r - q[0]) ** 2 + (g - q[1]) ** 2 + (b - q[2]) ** 2; if (e < bd) { bd = e; best = k; } } d[i] = pal[best][0]; d[i + 1] = pal[best][1]; d[i + 2] = pal[best][2]; }
+    else if (lv) { const s = 255 / (lv - 1); d[i] = IE.clamp(Math.round(r / s) * s, 0, 255); d[i + 1] = IE.clamp(Math.round(g / s) * s, 0, 255); d[i + 2] = IE.clamp(Math.round(b / s) * s, 0, 255); }
+  }
+  return img;
+};
+IE.inpaintData = (img, mask) => { // 內建去除：由外向內逐圈填入周圍像素的平均色，最後再平滑幾次
+  const W = img.width, H = img.height, d = img.data, N = W * H, known = new Uint8Array(N);
+  let left = 0; for (let i = 0; i < N; i++) { if (mask[i]) left++; else known[i] = 1; }
+  if (!left || left === N) return img;
+  const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+  let front = [];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; if (known[i]) continue; for (const [dx, dy] of dirs) { const nx = x + dx, ny = y + dy; if (nx >= 0 && ny >= 0 && nx < W && ny < H && known[ny * W + nx]) { front.push(i); break; } } }
+  let guard = 0;
+  while (left > 0 && front.length && guard++ < 4000) {
+    const fill = [];
+    for (const i of front) {
+      const x = i % W, y = (i - x) / W; let r = 0, g = 0, b = 0, w = 0;
+      for (const [dx, dy] of dirs) { const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue; const j = ny * W + nx; if (!known[j]) continue; const k = dx && dy ? 0.7 : 1; r += d[j * 4] * k; g += d[j * 4 + 1] * k; b += d[j * 4 + 2] * k; w += k; }
+      if (w) fill.push([i, r / w, g / w, b / w]);
+    }
+    const next = [];
+    for (const [i, r, g, b] of fill) { d[i * 4] = r; d[i * 4 + 1] = g; d[i * 4 + 2] = b; d[i * 4 + 3] = 255; known[i] = 1; left--; }
+    for (const [i] of fill) { const x = i % W, y = (i - x) / W; for (const [dx, dy] of dirs) { const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue; const j = ny * W + nx; if (!known[j] && !next.includes(j)) next.push(j); } }
+    front = next.length > 20000 ? Array.from(new Set(next)) : next;
+  }
+  for (let it = 0; it < 6; it++) for (let i = 0; i < N; i++) { if (!mask[i]) continue; const x = i % W, y = (i - x) / W; let r = 0, g = 0, b = 0, w = 0; for (const [dx, dy] of dirs) { const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue; const j = (ny * W + nx) * 4; r += d[j]; g += d[j + 1]; b += d[j + 2]; w++; } d[i * 4] = (d[i * 4] + r / w) / 2; d[i * 4 + 1] = (d[i * 4 + 1] + g / w) / 2; d[i * 4 + 2] = (d[i * 4 + 2] + b / w) / 2; }
+  return img;
+};
+// 遮罩：把 shapes（rect／brush，座標為 0~1）畫成灰階畫布，grow = 向外擴張的像素
+IE.maskCanvas = (W, H, shapes, grow) => {
+  const m = IE.mk(W, H), x = IE.ctx(m); x.fillStyle = '#000'; x.fillRect(0, 0, W, H); x.fillStyle = x.strokeStyle = '#fff'; x.lineCap = x.lineJoin = 'round'; const g = grow || 0;
+  for (const s of shapes || []) {
+    if (s.t === 'rect') x.fillRect(s.x * W - g, s.y * H - g, s.w * W + g * 2, s.h * H + g * 2);
+    else if (s.t === 'brush') { x.lineWidth = Math.max(1, s.r * 2 * W + g * 2); x.beginPath(); s.pts.forEach((q, i) => (i ? x.lineTo(q[0] * W, q[1] * H) : x.moveTo(q[0] * W, q[1] * H))); if (s.pts.length === 1) x.lineTo(s.pts[0][0] * W + 0.01, s.pts[0][1] * H); x.stroke(); }
+  }
+  return m;
+};
+IE.rrPath = (x, ctx, X, Y, w, h, r) => { r = Math.max(0, Math.min(r, w / 2, h / 2)); ctx.beginPath(); ctx.moveTo(X + r, Y); ctx.arcTo(X + w, Y, X + w, Y + h, r); ctx.arcTo(X + w, Y + h, X, Y + h, r); ctx.arcTo(X, Y + h, X, Y, r); ctx.arcTo(X, Y, X + w, Y, r); ctx.closePath(); };
+IE.blurPlain = (c, kind, p) => { // 回傳整張模糊後的畫布
+  const W = c.width, H = c.height, k = Math.max(0.2, (p.sizeN || 0.02)) * W;
+  if (kind === 'gaussian' || kind === 'tilt' || kind === 'focus') {
+    const pad = Math.ceil(k * 3) + 2, src = IE.padEdge(c, pad), o = IE.mk(W, H), x = IE.ctx(o);
+    const t = IE.mk(src.width, src.height), tx = IE.ctx(t); tx.filter = 'blur(' + k + 'px)'; tx.drawImage(src, 0, 0); tx.filter = 'none';
+    x.drawImage(t, pad, pad, W, H, 0, 0, W, H); return o;
+  }
+  if (kind === 'motion') {
+    const len = Math.max(2, Math.round(k * 2)), ang = ((p.angle || 0) * Math.PI) / 180, dx = Math.cos(ang), dy = Math.sin(ang), N = Math.min(48, Math.max(6, len)), pad = len + 2, src = IE.padEdge(c, pad), o = IE.mk(W, H), x = IE.ctx(o);
+    for (let i = 0; i < N; i++) { const s = (i / (N - 1) - 0.5) * len; x.globalAlpha = 1 / (i + 1); x.drawImage(src, pad + dx * s, pad + dy * s, W, H, 0, 0, W, H); /* 平移 */ }
+    x.globalAlpha = 1; return o;
+  }
+  if (kind === 'radial') { // 放射（變焦）模糊
+    const N = 24, amt = Math.max(0.01, (p.sizeN || 0.02) * 4), o = IE.mk(W, H), x = IE.ctx(o), cx = (p.cx == null ? 0.5 : p.cx) * W, cy = (p.cy == null ? 0.5 : p.cy) * H;
+    for (let i = 0; i < N; i++) { const s = 1 + (amt * i) / (N - 1); x.globalAlpha = 1 / (i + 1); x.drawImage(c, cx - cx * s, cy - cy * s, W * s, H * s); }
+    x.globalAlpha = 1; return o;
+  }
+  return IE.clone(c);
+};
+Object.assign(IE.OPS, {
+  perspective: async (c, p) => {
+    const q = (p.pts || []).map((v) => [v[0] * c.width, v[1] * c.height]); if (q.length !== 4) throw new Error('need 4 points');
+    const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    let W = Math.round(p.w || (dist(q[0], q[1]) + dist(q[3], q[2])) / 2), H = Math.round(p.h || (dist(q[0], q[3]) + dist(q[1], q[2])) / 2);
+    const k = Math.min(1, 8000 / Math.max(W, H, 1)); W = Math.max(2, Math.round(W * k)); H = Math.max(2, Math.round(H * k));
+    const h = IE.homography(W, H, q), sx = IE.ctx(c).getImageData(0, 0, c.width, c.height), sd = sx.data, sw = c.width, sh = c.height;
+    const o = IE.mk(W, H), ox = IE.ctx(o), out = ox.createImageData(W, H), od = out.data;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const dn = h[6] * x + h[7] * y + 1, fx = (h[0] * x + h[1] * y + h[2]) / dn, fy = (h[3] * x + h[4] * y + h[5]) / dn, o4 = (y * W + x) * 4;
+      if (fx < 0 || fy < 0 || fx > sw - 1 || fy > sh - 1) { od[o4 + 3] = 0; continue; }
+      const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(sw - 1, x0 + 1), y1 = Math.min(sh - 1, y0 + 1), tx = fx - x0, ty = fy - y0;
+      for (let ch = 0; ch < 4; ch++) {
+        const a = sd[(y0 * sw + x0) * 4 + ch], b = sd[(y0 * sw + x1) * 4 + ch], c2 = sd[(y1 * sw + x0) * 4 + ch], d2 = sd[(y1 * sw + x1) * 4 + ch];
+        od[o4 + ch] = (a * (1 - tx) + b * tx) * (1 - ty) + (c2 * (1 - tx) + d2 * tx) * ty;
+      }
+    }
+    ox.putImageData(out, 0, 0); return o;
+  },
+  upscale: async (c, p) => {
+    const k = Math.max(1, Math.min(6, p.scale || 2)), tw = Math.round(c.width * k), th = Math.round(c.height * k); let cur = c;
+    while (cur.width < tw || cur.height < th) { const f = Math.min(2, tw / cur.width, th / cur.height), n = IE.mk(Math.round(cur.width * f), Math.round(cur.height * f)), x = IE.ctx(n); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high'; x.drawImage(cur, 0, 0, n.width, n.height); cur = n; if (f < 1.001) break; }
+    if (cur.width !== tw || cur.height !== th) cur = IE.scaleTo(cur, tw, th);
+    const amt = (p.sharp == null ? 40 : p.sharp) / 100; if (!amt) return cur;
+    const o = IE.clone(cur), bl = IE.mk(cur.width, cur.height), bx = IE.ctx(bl); bx.filter = 'blur(' + Math.max(0.6, k * 0.5) + 'px)'; bx.drawImage(cur, 0, 0); bx.filter = 'none';
+    const a = IE.ctx(o).getImageData(0, 0, o.width, o.height), b = bx.getImageData(0, 0, o.width, o.height), ad = a.data, bd = b.data;
+    for (let i = 0; i < ad.length; i += 4) { ad[i] = IE.clamp(ad[i] + (ad[i] - bd[i]) * amt * 1.5, 0, 255); ad[i + 1] = IE.clamp(ad[i + 1] + (ad[i + 1] - bd[i + 1]) * amt * 1.5, 0, 255); ad[i + 2] = IE.clamp(ad[i + 2] + (ad[i + 2] - bd[i + 2]) * amt * 1.5, 0, 255); }
+    IE.ctx(o).putImageData(a, 0, 0); return o;
+  },
+  aiSR: async (c, p) => { if (!IE.hooks.sr) throw new Error('AI not available'); return IE.hooks.sr(c, p); },
+  inpaint: async (c, p) => {
+    const W = c.width, H = c.height, grow = Math.max(0, p.growN || 0) * W, mk = IE.maskCanvas(W, H, p.shapes, grow);
+    const md = IE.ctx(mk).getImageData(0, 0, W, H).data, mask = new Uint8Array(W * H); for (let i = 0; i < mask.length; i++) mask[i] = md[i * 4] > 127 ? 1 : 0;
+    let res;
+    if (p.engine === 'ai') { if (!IE.hooks.inpaint) throw new Error('AI not available'); res = await IE.hooks.inpaint(c, mk, p); }
+    else { res = IE.clone(c); const x = IE.ctx(res); x.putImageData(IE.inpaintData(x.getImageData(0, 0, W, H), mask), 0, 0); }
+    const o = IE.clone(c), ox = IE.ctx(o), fx = IE.mk(W, H), fc = IE.ctx(fx); fc.drawImage(res, 0, 0, W, H); fc.globalCompositeOperation = 'destination-in';
+    const soft = IE.mk(W, H), sc = IE.ctx(soft); sc.filter = 'blur(' + Math.max(0.5, W * 0.0015) + 'px)'; sc.drawImage(mk, 0, 0); sc.filter = 'none';
+    const sd = sc.getImageData(0, 0, W, H); for (let i = 0; i < sd.data.length; i += 4) { sd.data[i + 3] = sd.data[i]; } sc.putImageData(sd, 0, 0);
+    fc.drawImage(soft, 0, 0); ox.drawImage(fx, 0, 0); return o;
+  },
+  filter: async (c, p) => { const o = IE.clone(c), x = IE.ctx(o); x.putImageData(IE.filterData(x.getImageData(0, 0, o.width, o.height), p), 0, 0); return o; },
+  bw: async (c, p) => {
+    const o = IE.clone(c), x = IE.ctx(o), img = x.getImageData(0, 0, o.width, o.height), d = img.data, W = o.width, H = o.height, mode = p.mode || 'gray';
+    const mix = { normal: [0.2126, 0.7152, 0.0722], red: [0.7, 0.25, 0.05], green: [0.1, 0.8, 0.1], blue: [0.05, 0.25, 0.7], avg: [1 / 3, 1 / 3, 1 / 3] }[p.mix || 'normal'];
+    const grayAt = (i) => d[i] * mix[0] + d[i + 1] * mix[1] + d[i + 2] * mix[2];
+    if (mode === 'invert') { for (let i = 0; i < d.length; i += 4) { d[i] = 255 - d[i]; d[i + 1] = 255 - d[i + 1]; d[i + 2] = 255 - d[i + 2]; } }
+    else if (mode === 'threshold') {
+      const g = new Float32Array(W * H); for (let i = 0; i < g.length; i++) g[i] = grayAt(i * 4); const lvl = p.level == null ? 128 : p.level;
+      if (p.dither) { for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) { const i = y * W + xx, old = g[i], nv = old < lvl ? 0 : 255, er = old - nv; g[i] = nv; if (xx + 1 < W) g[i + 1] += er * 7 / 16; if (y + 1 < H) { if (xx > 0) g[i + W - 1] += er * 3 / 16; g[i + W] += er * 5 / 16; if (xx + 1 < W) g[i + W + 1] += er / 16; } } }
+      for (let i = 0; i < g.length; i++) { const v = p.dither ? g[i] : (g[i] < lvl ? 0 : 255); d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; }
+    } else if (mode === 'duotone') {
+      const a = IE.rgbOf(p.c1 || '#101030'), b = IE.rgbOf(p.c2 || '#ffe9c0');
+      for (let i = 0; i < d.length; i += 4) { const l = IE.clamp(grayAt(i) / 255, 0, 1); d[i] = a[0] + (b[0] - a[0]) * l; d[i + 1] = a[1] + (b[1] - a[1]) * l; d[i + 2] = a[2] + (b[2] - a[2]) * l; }
+    } else {
+      const k = 1 + (p.ct || 0) / 100;
+      for (let i = 0; i < d.length; i += 4) { let v = grayAt(i); if (p.ct) v = (v - 128) * k + 128; v = IE.clamp(v, 0, 255); d[i] = d[i + 1] = d[i + 2] = v; }
+    }
+    x.putImageData(img, 0, 0); return o;
+  },
+  blur: async (c, p) => {
+    const W = c.width, H = c.height, kind = p.kind || 'gaussian', bl = IE.blurPlain(c, kind, p);
+    if (!p.keep || p.keep === 'none') return bl;
+    // 局部保持清晰：用遮罩（中央橢圓／水平帶狀）把原圖放回去
+    const mk = IE.mk(W, H), mx = IE.ctx(mk), f = IE.clamp(p.feather == null ? 0.35 : p.feather, 0.02, 1);
+    if (p.keep === 'ellipse') { const g = mx.createRadialGradient(W * (p.cx == null ? 0.5 : p.cx), H * (p.cy == null ? 0.5 : p.cy), 0, W * (p.cx == null ? 0.5 : p.cx), H * (p.cy == null ? 0.5 : p.cy), Math.max(W, H) * (p.rad == null ? 0.3 : p.rad)); g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(1 - f, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,0)'); mx.fillStyle = g; mx.fillRect(0, 0, W, H); }
+    else { const cy = (p.cy == null ? 0.5 : p.cy) * H, half = (p.rad == null ? 0.15 : p.rad) * H, g = mx.createLinearGradient(0, cy - half * (1 + f), 0, cy + half * (1 + f)); const a = 1 / (1 + f); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(0.5 - a / 2, 'rgba(0,0,0,1)'); g.addColorStop(0.5 + a / 2, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,0)'); mx.fillStyle = g; mx.fillRect(0, 0, W, H); }
+    const keepC = IE.clone(c), kx = IE.ctx(keepC); kx.globalCompositeOperation = 'destination-in'; kx.drawImage(mk, 0, 0);
+    const o = IE.clone(bl); IE.ctx(o).drawImage(keepC, 0, 0); return o;
+  },
+  pixel: async (c, p) => {
+    const W = c.width, H = c.height, size = Math.max(1, Math.round((p.sizeN || 0.02) * W)), sw = Math.max(1, Math.ceil(W / size)), sh = Math.max(1, Math.ceil(H / size));
+    const sm = IE.mk(sw, sh), sx = IE.ctx(sm); sx.imageSmoothingQuality = 'high'; sx.drawImage(c, 0, 0, sw, sh);
+    if (p.palette || p.levels) { const im = sx.getImageData(0, 0, sw, sh); IE.quantData(im, p); sx.putImageData(im, 0, 0); }
+    const o = IE.mk(W, H), x = IE.ctx(o); x.imageSmoothingEnabled = false; x.drawImage(sm, 0, 0, sw, sh, 0, 0, sw * size, sh * size); return o;
+  },
+  round: async (c, p) => {
+    const W = c.width, H = c.height, r = Math.min(W, H) * IE.clamp((p.rN == null ? 0.15 : p.rN), 0, 0.5), o = IE.mk(W, H), x = IE.ctx(o);
+    if (p.bg) { x.fillStyle = p.bg; x.fillRect(0, 0, W, H); }
+    x.save(); IE.rrPath(null, x, 0, 0, W, H, r); x.clip(); x.drawImage(c, 0, 0); x.restore();
+    return o;
+  },
+  border: async (c, p) => {
+    const W = c.width, H = c.height, s = Math.min(W, H), w = Math.max(1, Math.round((p.wN || 0.03) * s)), style = p.style || 'solid', col = p.color || '#ffffff', col2 = p.color2 || '#000000', rr = (p.rN || 0) * s;
+    if (p.inside) {
+      const o = IE.clone(c), x = IE.ctx(o); x.save(); x.lineJoin = 'round';
+      x.strokeStyle = col; x.lineWidth = w * 2; if (style === 'dashed') x.setLineDash([w * 3, w * 2]);
+      x.beginPath(); IE.rrPath(null, x, 0, 0, W, H, rr); x.clip(); IE.rrPath(null, x, 0, 0, W, H, rr); x.stroke(); x.restore();
+      if (style === 'double') { x.save(); x.strokeStyle = col2; x.lineWidth = Math.max(1, w * 0.4); IE.rrPath(null, x, w * 1.3, w * 1.3, W - w * 2.6, H - w * 2.6, Math.max(0, rr - w)); x.stroke(); x.restore(); }
+      return o;
+    }
+    const sh = style === 'shadow' ? Math.round(w * 1.5) : 0, tw = W + w * 2 + sh, th = H + w * 2 + sh, o = IE.mk(tw, th), x = IE.ctx(o);
+    x.save(); if (style === 'shadow') { x.shadowColor = 'rgba(0,0,0,.45)'; x.shadowBlur = w; x.shadowOffsetX = w * 0.4; x.shadowOffsetY = w * 0.4; }
+    x.fillStyle = col; IE.rrPath(null, x, 0, 0, W + w * 2, H + w * 2, rr + w); x.fill(); x.restore();
+    if (style === 'double') { x.strokeStyle = col2; x.lineWidth = Math.max(1, w * 0.18); IE.rrPath(null, x, w * 0.5, w * 0.5, W + w, H + w, rr + w * 0.5); x.stroke(); }
+    if (style === 'dashed') { x.strokeStyle = col2; x.lineWidth = Math.max(1, w * 0.18); x.setLineDash([w * 0.6, w * 0.4]); IE.rrPath(null, x, w * 0.5, w * 0.5, W + w, H + w, rr + w * 0.5); x.stroke(); }
+    x.save(); IE.rrPath(null, x, w, w, W, H, rr); x.clip(); x.drawImage(c, w, w); x.restore(); return o;
+  },
+  alpha: async (c, p) => {
+    const o = IE.clone(c), x = IE.ctx(o), mode = p.mode || 'opacity';
+    if (mode === 'flatten') { const t = IE.mk(o.width, o.height), tx = IE.ctx(t); tx.fillStyle = p.color || '#ffffff'; tx.fillRect(0, 0, t.width, t.height); tx.drawImage(c, 0, 0); return t; }
+    const img = x.getImageData(0, 0, o.width, o.height), d = img.data;
+    if (mode === 'opacity') { const k = IE.clamp((p.opacity == null ? 100 : p.opacity) / 100, 0, 1); for (let i = 3; i < d.length; i += 4) d[i] = d[i] * k; }
+    else if (mode === 'luma' || mode === 'lumaInv') { for (let i = 0; i < d.length; i += 4) { const l = IE.lumaOf(d[i], d[i + 1], d[i + 2]); d[i + 3] = d[i + 3] * (mode === 'luma' ? l / 255 : 1 - l / 255); } }
+    else if (mode === 'key') { const t = IE.rgbOf(p.color || '#ffffff'), tol = (p.tol == null ? 20 : p.tol) / 100 * 441, soft = Math.max(1, (p.soft == null ? 10 : p.soft) / 100 * 441); for (let i = 0; i < d.length; i += 4) { const e = Math.hypot(d[i] - t[0], d[i + 1] - t[1], d[i + 2] - t[2]); if (e <= tol) d[i + 3] = 0; else if (e < tol + soft) d[i + 3] = d[i + 3] * (e - tol) / soft; } }
+    x.putImageData(img, 0, 0); return o;
+  },
+  sticker: async (c, p) => {
+    const o = IE.clone(c), x = IE.ctx(o), W = o.width, H = o.height;
+    for (const s of p.items || []) {
+      x.save(); x.globalAlpha = IE.clamp(s.op == null ? 1 : s.op, 0, 1); x.translate(s.x * W, s.y * H); x.rotate(((s.rot || 0) * Math.PI) / 180); x.scale(s.flip ? -1 : 1, 1);
+      const size = Math.max(4, s.s * W);
+      if (s.k === 'img' && s.v) { const im = await IE.loadSrc(s.v), k = size / Math.max(im.width, im.height); x.drawImage(im, (-im.width * k) / 2, (-im.height * k) / 2, im.width * k, im.height * k); }
+      else { x.font = Math.round(size) + 'px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = s.color || '#000'; x.fillText(s.v || '', 0, size * 0.05); }
+      x.restore();
+    }
+    return o;
+  },
+});
 IE.run = (c, op) => { const f = IE.OPS[op.type]; if (!f) throw new Error('unknown op ' + op.type); return f(c, op.p || {}); };
 /* ---------- 多張圖：拼接／合成／堆疊／分割 ---------- */
 IE.combine = (list, o) => {
@@ -25035,78 +29067,23 @@ IE.encode = async (c, o) => {
 /* ==== [Image editor] BEGIN UI ==== */
 const IE_FORMATS = [['png', 'PNG'], ['jpeg', 'JPEG'], ['webp', 'WebP'], ['bmp', 'BMP'], ['ico', 'ICO'], ['gif', 'GIF']];
 const IE_EDIT_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif', 'ico'];
-const IE_TOOLS = [['crop', 'crop', "Crop"], ['transform', 'rotate-cw', "Rotate & flip"], ['resize', 'maximize', "Resize"], ['canvas', 'move', "Canvas"], ['adjust', 'sliders-horizontal', "Adjust"], ['color', 'palette', "Color channels"], ['draw', 'pencil', "Draw"], ['mosaic', 'grid', "Mosaic"], ['bg', 'eraser', "Remove background"], ['mark', 'stamp', "Watermark"], ['multi', 'layers', "Combine & split"], ['export', 'download', "Export"]];
+const IE_TOOLS = [['crop', 'crop', "Crop"], ['transform', 'rotate-cw', "Rotate & flip"], ['perspective', 'move-diagonal', "Perspective"], ['resize', 'maximize', "Resize & upscale"], ['canvas', 'move', "Canvas"], ['tone', 'sliders-horizontal', "Adjust & filters"], ['paint', 'pencil', "Draw & stickers"], ['bg', 'eraser', "Remove background"], ['frame', 'frame', "Frame & corners"], ['mark', 'stamp', "Watermark"], ['info', 'info', "Info & EXIF"], ['multi', 'layers', "Combine & split"], ['export', 'download', "Export"]];
 const IE_BLENDS = [['source-over', "Normal"], ['multiply', "Multiply"], ['screen', "Screen"], ['overlay', "Overlay"], ['darken', "Darken"], ['lighten', "Lighten"], ['difference', "Difference"], ['soft-light', "Soft light"]];
-const IE_AI_MODELS = {
-  u2netp: { label: "U²-Netp (4.7 MB, fast)", url: 'https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx', size: 320, mean: [0.485, 0.456, 0.406], std: [0.229, 0.224, 0.225] },
-  silueta: { label: "Silueta (43 MB, better)", url: 'https://github.com/danielgatis/rembg/releases/download/v0.0.0/silueta.onnx', size: 320, mean: [0.485, 0.456, 0.406], std: [0.229, 0.224, 0.225] },
-  isnet: { label: "IS-Net general (170 MB, best)", url: 'https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx', size: 1024, mean: [0.5, 0.5, 0.5], std: [1, 1, 1] },
-};
 const IE_ORT_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.14.0/dist/';
 const IE_WORKER = `let sess=null;
 onmessage=async(e)=>{const m=e.data;try{
 if(m.type==='init'){importScripts(m.ortUrl);ort.env.wasm.numThreads=1;ort.env.wasm.proxy=false;ort.env.wasm.wasmPaths=m.wasmPaths;
 sess=await ort.InferenceSession.create(new Uint8Array(m.model),{executionProviders:['wasm']});postMessage({type:'ready'});}
-else if(m.type==='run'){const t=new ort.Tensor('float32',m.data,[1,3,m.size,m.size]);const f={};f[sess.inputNames[0]]=t;const r=await sess.run(f);const o=r[sess.outputNames[0]];const d=new Float32Array(o.data);postMessage({type:'result',data:d,dims:o.dims},[d.buffer]);}
+else if(m.type==='run'){const t=new ort.Tensor('float32',m.data,[1,3,m.h||m.size,m.w||m.size]);const f={};f[sess.inputNames[0]]=t;const r=await sess.run(f);const o=r[sess.outputNames[0]];const d=new Float32Array(o.data);postMessage({type:'result',data:d,dims:o.dims},[d.buffer]);}
 }catch(err){postMessage({type:'error',message:String((err&&err.message)||err)});}};`;
 const ieIsEditable = (it) => IE_EDIT_EXT.includes(String(it.ext || '').toLowerCase());
 const ieStem = (n) => String(n).replace(/\.[^.]+$/, '') || String(n);
 Object.assign(FocusFileManagerPlugin.prototype, {
-  ieCfg() { const s = this.settings; if (!s.imgEdit) s.imgEdit = {}; return Object.assign(s.imgEdit, { fmt: s.imgEdit.fmt || 'png', q: s.imgEdit.q || 90, saveMode: s.imgEdit.saveMode || 'new', suffix: s.imgEdit.suffix == null ? '_edited' : s.imgEdit.suffix, aiModel: s.imgEdit.aiModel || 'u2netp' }); },
+  ieCfg() { const s = this.settings; if (!s.imgEdit) s.imgEdit = {}; return Object.assign(s.imgEdit, { fmt: s.imgEdit.fmt || 'png', q: s.imgEdit.q || 90, saveMode: s.imgEdit.saveMode || 'new', suffix: s.imgEdit.suffix == null ? '_edited' : s.imgEdit.suffix }); },
   openImageEditor(items, done) {
     const list = items.filter(ieIsEditable);
     if (!list.length) { new Notice(_t("No editable images selected")); return; }
     new ImageEditorModal(this.app, this, list, done).open();
-  },
-  aiDir() { return this.app.vault.configDir + '/plugins/' + this.manifest.id + '/ai'; },
-  async aiFetch(url, name, label) { // 下載一次後存在外掛資料夾，之後離線可用
-    const ad = this.app.vault.adapter, dir = this.aiDir(), path = dir + '/' + name;
-    try { if (await ad.exists(path)) return await ad.readBinary(path); } catch (e) { /* download */ }
-    const n = new Notice(_t("Downloading {0}…", label || name), 0);
-    try {
-      const r = await obsidian.requestUrl({ url, throw: false });
-      if (r.status >= 400) throw new Error('HTTP ' + r.status);
-      const buf = r.arrayBuffer;
-      try { if (!(await ad.exists(dir))) await ad.mkdir(dir); await ad.writeBinary(path, buf); } catch (e) { console.warn('cache failed', e); }
-      return buf;
-    } finally { n.hide(); }
-  },
-  async aiClearCache() { const ad = this.app.vault.adapter, dir = this.aiDir(); try { if (await ad.exists(dir)) await ad.rmdir(dir, true); new Notice(_t("AI cache cleared")); } catch (e) { new Notice(String(e.message || e)); } },
-  // 取得（或建立）AI 工作執行緒；同一個編輯視窗內重複使用
-  async aiSession(ed) {
-    const c = this.ieCfg(), key = c.aiModel + '|' + (c.aiCustom || '');
-    if (ed.ai && ed.ai.key === key) return ed.ai;
-    if (ed.ai) ed.ai.worker.terminate();
-    const spec = IE_AI_MODELS[c.aiModel] || IE_AI_MODELS.u2netp;
-    let model;
-    if (c.aiCustom && /^[A-Za-z]:[\\/]|^\//.test(c.aiCustom.trim()) && HAS_NODE) { const b = await fs.promises.readFile(c.aiCustom.trim()); model = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
-    else model = await this.aiFetch((c.aiCustom || '').trim() || spec.url, 'model-' + (c.aiCustom ? 'custom-' + c.aiCustom.replace(/\W+/g, '').slice(-24) : c.aiModel) + '.onnx', c.aiCustom ? _t("custom model") : _t(spec.label));
-    const js = await this.aiFetch(IE_ORT_BASE + 'ort.min.js', 'ort.min.js', 'ONNX Runtime');
-    const w1 = await this.aiFetch(IE_ORT_BASE + 'ort-wasm.wasm', 'ort-wasm.wasm', 'ONNX Runtime (wasm)');
-    const w2 = await this.aiFetch(IE_ORT_BASE + 'ort-wasm-simd.wasm', 'ort-wasm-simd.wasm', 'ONNX Runtime (wasm simd)');
-    const url = (buf, type) => URL.createObjectURL(new Blob([buf], { type }));
-    const urls = { js: url(js, 'text/javascript'), w1: url(w1, 'application/wasm'), w2: url(w2, 'application/wasm'), worker: URL.createObjectURL(new Blob([IE_WORKER], { type: 'text/javascript' })) };
-    const worker = new Worker(urls.worker);
-    const call = (msg, tr) => new Promise((res, rej) => { worker.onmessage = (e) => (e.data.type === 'error' ? rej(new Error(e.data.message)) : res(e.data)); worker.onerror = (e) => rej(new Error(e.message || 'worker error')); worker.postMessage(msg, tr || []); });
-    try {
-      await call({ type: 'init', ortUrl: urls.js, model: model.slice(0), wasmPaths: { 'ort-wasm.wasm': urls.w1, 'ort-wasm-simd.wasm': urls.w2, 'ort-wasm-threaded.wasm': urls.w1, 'ort-wasm-simd-threaded.wasm': urls.w2 } });
-    } catch (e) { worker.terminate(); Object.values(urls).forEach((u) => URL.revokeObjectURL(u)); throw e; }
-    return (ed.ai = { key, worker, call, spec, urls });
-  },
-  async aiMask(ed, canvas) { // 回傳與畫布同大小的 alpha（Uint8ClampedArray）
-    const ai = await this.aiSession(ed), S = ai.spec.size, sm = IE.mk(S, S), sx = IE.ctx(sm);
-    sx.imageSmoothingQuality = 'high'; sx.drawImage(canvas, 0, 0, S, S);
-    const px = sx.getImageData(0, 0, S, S).data; let mx = 1e-6; for (let i = 0; i < px.length; i += 4) mx = Math.max(mx, px[i], px[i + 1], px[i + 2]);
-    const data = new Float32Array(3 * S * S);
-    for (let i = 0; i < S * S; i++) for (let k = 0; k < 3; k++) data[k * S * S + i] = (px[i * 4 + k] / mx - ai.spec.mean[k]) / ai.spec.std[k];
-    const r = await ai.call({ type: 'run', data, size: S }, [data.buffer]);
-    const o = r.data, n = S * S, off = o.length - n; let mn = Infinity, mxo = -Infinity; for (let i = off; i < o.length; i++) { if (o[i] < mn) mn = o[i]; if (o[i] > mxo) mxo = o[i]; }
-    const g = IE.mk(S, S), gx = IE.ctx(g), gi = gx.createImageData(S, S);
-    for (let i = 0; i < n; i++) { const v = ((o[off + i] - mn) / (mxo - mn || 1)) * 255; gi.data[i * 4] = gi.data[i * 4 + 1] = gi.data[i * 4 + 2] = v; gi.data[i * 4 + 3] = 255; }
-    gx.putImageData(gi, 0, 0);
-    const big = IE.mk(canvas.width, canvas.height), bx = IE.ctx(big); bx.imageSmoothingQuality = 'high'; bx.drawImage(g, 0, 0, big.width, big.height);
-    const bd = bx.getImageData(0, 0, big.width, big.height).data, a = new Uint8ClampedArray(big.width * big.height); for (let i = 0; i < a.length; i++) a[i] = bd[i * 4];
-    return a;
   },
   // 把編碼後的檔案存進庫或外部路徑；回傳 { ok, path }
   async ieWrite(doc, blob, ext, cfg) {
@@ -25131,6 +29108,177 @@ Object.assign(FocusFileManagerPlugin.prototype, {
     throw new Error('no destination');
   },
 });
+/* ==== [Image editor] AI：自行設定接口（HTTP API 或本機 ONNX 模型）；預設只提供 MIT 授權專案的連結 ==== */
+const IE_AI_TASKS = [['bg', 'Remove background (AI)', ['api', 'onnx']], ['sr', 'Super resolution', ['api', 'onnx']], ['wm', 'Remove watermark / objects (AI)', ['api']]];
+// 只列出已確認專案根目錄 LICENSE 為 MIT 的項目；按鈕只會開啟專案頁面，由你自己選擇並下載模型
+const IE_AI_LINKS = {
+  bg: [['rembg (HTTP server: rembg s)', 'https://github.com/danielgatis/rembg'], ['BiRefNet', 'https://github.com/ZhengPeng7/BiRefNet']],
+  sr: [['Real-CUGAN', 'https://github.com/bilibili/ailab'], ['waifu2x', 'https://github.com/nagadomi/waifu2x'], ['nunif (waifu2x, PyTorch)', 'https://github.com/nagadomi/nunif']],
+  wm: [['MI-GAN (inpainting)', 'https://github.com/Picsart-AI-Research/MI-GAN']],
+  rt: [['ONNX Runtime', 'https://github.com/microsoft/onnxruntime']],
+};
+const IE_API_PRESET = { bg: { url: 'http://localhost:7000/api/remove', imageField: 'file', maskField: '', kind: 'cutout' }, sr: { url: '', imageField: 'image', maskField: '', kind: 'result' }, wm: { url: '', imageField: 'image', maskField: 'mask', kind: 'result' } };
+Object.assign(FocusFileManagerPlugin.prototype, {
+  aiCfg(task) {
+    const s = this.settings, all = s.ieAi || (s.ieAi = {}), c = all[task] || (all[task] = {});
+    if (!c.mode) c.mode = 'none';
+    c.api = Object.assign({ url: IE_API_PRESET[task].url, header: 'Authorization', prefix: 'Bearer ', key: '', imageField: IE_API_PRESET[task].imageField, maskField: IE_API_PRESET[task].maskField, params: '', resp: 'image', path: 'image', kind: IE_API_PRESET[task].kind }, c.api || {});
+    c.onnx = Object.assign({ model: '', runtime: IE_ORT_BASE, size: 1024, mean: '0.485,0.456,0.406', std: '0.229,0.224,0.225', tile: 128, pad: 8 }, c.onnx || {});
+    return c;
+  },
+  aiReady(task) { const c = this.aiCfg(task); return c.mode === 'api' ? !!String(c.api.url || '').trim() : c.mode === 'onnx' ? !!String(c.onnx.model || '').trim() : false; },
+  aiNeed(task) { if (!this.aiReady(task)) { new FFMAiConfigModal(this.app, this, task).open(); throw new Error(_t("Set up an AI model or API first")); } },
+  // ---- 快取下載（模型／執行環境）----
+  aiDir() { return this.app.vault.configDir + '/plugins/' + this.manifest.id + '/ai'; },
+  async aiFetch(url, name, label) {
+    const ad = this.app.vault.adapter, dir = this.aiDir(), path = dir + '/' + name;
+    try { if (await ad.exists(path)) return await ad.readBinary(path); } catch (e) { /* download */ }
+    const n = new Notice(_t("Downloading {0}…", label || name), 0);
+    try {
+      const r = await obsidian.requestUrl({ url, throw: false });
+      if (r.status >= 400) throw new Error('HTTP ' + r.status);
+      const buf = r.arrayBuffer;
+      try { if (!(await ad.exists(dir))) await ad.mkdir(dir); await ad.writeBinary(path, buf); } catch (e) { console.warn('cache failed', e); }
+      return buf;
+    } finally { n.hide(); }
+  },
+  async aiClearCache() { const ad = this.app.vault.adapter, dir = this.aiDir(); try { if (await ad.exists(dir)) await ad.rmdir(dir, true); new Notice(_t("AI cache cleared")); } catch (e) { new Notice(String(e.message || e)); } },
+  async aiReadModel(src) {
+    src = String(src || '').trim();
+    if (/^https?:\/\//i.test(src)) return this.aiFetch(src, 'model-' + src.replace(/\W+/g, '').slice(-40) + '.onnx', _t("AI model"));
+    if (/^[A-Za-z]:[\\/]|^\//.test(src) && HAS_NODE) { const b = await fs.promises.readFile(src); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
+    const f = this.app.vault.getAbstractFileByPath(src); if (f instanceof TFile) return this.app.vault.readBinary(f);
+    return this.app.vault.adapter.readBinary(src);
+  },
+  // ---- ONNX（本機）----
+  async aiSession(ed, task) {
+    const c = this.aiCfg(task).onnx, key = c.model + '|' + c.runtime; ed.aiS = ed.aiS || {};
+    if (ed.aiS[task] && ed.aiS[task].key === key) return ed.aiS[task];
+    if (ed.aiS[task]) ed.aiS[task].worker.terminate();
+    const model = await this.aiReadModel(c.model), base = String(c.runtime || IE_ORT_BASE).replace(/\/?$/, '/');
+    const js = await this.aiFetch(base + 'ort.min.js', 'ort.min.js', 'ONNX Runtime'), w1 = await this.aiFetch(base + 'ort-wasm.wasm', 'ort-wasm.wasm', 'ONNX Runtime (wasm)'), w2 = await this.aiFetch(base + 'ort-wasm-simd.wasm', 'ort-wasm-simd.wasm', 'ONNX Runtime (wasm simd)');
+    const url = (buf, type) => URL.createObjectURL(new Blob([buf], { type }));
+    const urls = { js: url(js, 'text/javascript'), w1: url(w1, 'application/wasm'), w2: url(w2, 'application/wasm'), worker: URL.createObjectURL(new Blob([IE_WORKER], { type: 'text/javascript' })) };
+    const worker = new Worker(urls.worker);
+    const call = (msg, tr) => new Promise((res, rej) => { worker.onmessage = (e) => (e.data.type === 'error' ? rej(new Error(e.data.message)) : res(e.data)); worker.onerror = (e) => rej(new Error(e.message || 'worker error')); worker.postMessage(msg, tr || []); });
+    try { await call({ type: 'init', ortUrl: urls.js, model: model.slice(0), wasmPaths: { 'ort-wasm.wasm': urls.w1, 'ort-wasm-simd.wasm': urls.w2, 'ort-wasm-threaded.wasm': urls.w1, 'ort-wasm-simd-threaded.wasm': urls.w2 } }); }
+    catch (e) { worker.terminate(); Object.values(urls).forEach((u) => URL.revokeObjectURL(u)); throw e; }
+    return (ed.aiS[task] = { key, worker, call, urls });
+  },
+  aiNums(s, d) { const a = String(s || '').split(',').map((x) => Number(x.trim())); return a.length >= 3 && a.every((x) => isFinite(x)) ? a.slice(0, 3) : d; },
+  // ---- HTTP API ----
+  async aiApi(task, fields, extra) {
+    const c = this.aiCfg(task).api, url = String(c.url || '').trim(); if (!url) throw new Error(_t("Set up an AI model or API first"));
+    const bd = '----ffm' + uid(), enc = new TextEncoder(), parts = [];
+    const add = (s) => parts.push(enc.encode(s));
+    const params = Object.assign({}, (() => { try { return c.params ? JSON.parse(c.params) : {}; } catch (e) { return {}; } })(), extra || {});
+    for (const [k, v] of Object.entries(params)) { add('--' + bd + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + String(v) + '\r\n'); }
+    for (const [fname, blob] of fields) { add('--' + bd + '\r\nContent-Disposition: form-data; name="' + fname + '"; filename="' + fname + '.png"\r\nContent-Type: image/png\r\n\r\n'); parts.push(new Uint8Array(await blob.arrayBuffer())); add('\r\n'); }
+    add('--' + bd + '--\r\n');
+    const len = parts.reduce((s, b) => s + b.length, 0), body = new Uint8Array(len); let o = 0; parts.forEach((b) => { body.set(b, o); o += b.length; });
+    const headers = { 'Content-Type': 'multipart/form-data; boundary=' + bd }; if (c.key) headers[c.header || 'Authorization'] = (c.prefix || '') + c.key;
+    const r = await obsidian.requestUrl({ url, method: 'POST', headers, body: body.buffer, throw: false });
+    if (r.status >= 400) throw new Error('HTTP ' + r.status + ' ' + String(r.text || '').slice(0, 120));
+    const ct = String((r.headers && (r.headers['content-type'] || r.headers['Content-Type'])) || '');
+    if (/^image\//i.test(ct) || c.resp === 'image' && !/json/i.test(ct)) return IE.decode(r.arrayBuffer, (ct.split('/')[1] || 'png').split(';')[0].replace('jpeg', 'jpg'));
+    const js = r.json; let v = js; String(c.path || 'image').split('.').forEach((k) => { if (v != null) v = v[k]; });
+    if (typeof v !== 'string') throw new Error(_t("The API response has no image at \"{0}\"", c.path));
+    if (/^https?:\/\//i.test(v)) { const r2 = await obsidian.requestUrl({ url: v, throw: false }); return IE.decode(r2.arrayBuffer, 'png'); }
+    const b64 = v.replace(/^data:[^,]+,/, ''), bin = atob(b64), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return IE.decode(u8.buffer, 'png');
+  },
+  async aiMask(ed, canvas) { // 去背：回傳與畫布同大小的 alpha
+    this.aiNeed('bg'); const cfg = this.aiCfg('bg');
+    if (cfg.mode === 'api') {
+      const blob = await new Promise((res) => canvas.toBlob(res, 'image/png')), out = await this.aiApi('bg', [[cfg.api.imageField || 'image', blob]]);
+      const t = IE.mk(canvas.width, canvas.height), tx = IE.ctx(t); tx.drawImage(out, 0, 0, t.width, t.height); const d = tx.getImageData(0, 0, t.width, t.height).data, a = new Uint8ClampedArray(t.width * t.height);
+      for (let i = 0; i < a.length; i++) a[i] = cfg.api.kind === 'mask' ? Math.round(IE.lumaOf(d[i * 4], d[i * 4 + 1], d[i * 4 + 2])) : d[i * 4 + 3];
+      return a;
+    }
+    const ai = await this.aiSession(ed, 'bg'), S = Math.max(64, Number(cfg.onnx.size) || 1024), mean = this.aiNums(cfg.onnx.mean, [0.485, 0.456, 0.406]), std = this.aiNums(cfg.onnx.std, [0.229, 0.224, 0.225]);
+    const sm = IE.mk(S, S), sx = IE.ctx(sm); sx.imageSmoothingQuality = 'high'; sx.drawImage(canvas, 0, 0, S, S);
+    const px = sx.getImageData(0, 0, S, S).data; let mx = 1e-6; for (let i = 0; i < px.length; i += 4) mx = Math.max(mx, px[i], px[i + 1], px[i + 2]);
+    const data = new Float32Array(3 * S * S);
+    for (let i = 0; i < S * S; i++) for (let k = 0; k < 3; k++) data[k * S * S + i] = (px[i * 4 + k] / mx - mean[k]) / std[k];
+    const r = await ai.call({ type: 'run', data, w: S, h: S }, [data.buffer]);
+    const o = r.data, n = S * S, off = o.length - n; let mn = Infinity, mxo = -Infinity; for (let i = off; i < o.length; i++) { if (o[i] < mn) mn = o[i]; if (o[i] > mxo) mxo = o[i]; }
+    const g = IE.mk(S, S), gx = IE.ctx(g), gi = gx.createImageData(S, S);
+    for (let i = 0; i < n; i++) { const v = ((o[off + i] - mn) / (mxo - mn || 1)) * 255; gi.data[i * 4] = gi.data[i * 4 + 1] = gi.data[i * 4 + 2] = v; gi.data[i * 4 + 3] = 255; }
+    gx.putImageData(gi, 0, 0);
+    const big = IE.mk(canvas.width, canvas.height), bx = IE.ctx(big); bx.imageSmoothingQuality = 'high'; bx.drawImage(g, 0, 0, big.width, big.height);
+    const bd = bx.getImageData(0, 0, big.width, big.height).data, a = new Uint8ClampedArray(big.width * big.height); for (let i = 0; i < a.length; i++) a[i] = bd[i * 4];
+    return a;
+  },
+  async aiSuperRes(ed, canvas, p) { // 超解析度：API 一次送出，或 ONNX 分塊放大
+    this.aiNeed('sr'); const cfg = this.aiCfg('sr');
+    if (cfg.mode === 'api') { const blob = await new Promise((res) => canvas.toBlob(res, 'image/png')); const out = await this.aiApi('sr', [[cfg.api.imageField || 'image', blob]], { scale: p.scale || 2 }); return out; }
+    const ai = await this.aiSession(ed, 'sr'), T = Math.max(32, Number(cfg.onnx.tile) || 128), PD = Math.max(0, Number(cfg.onnx.pad) || 8), W = canvas.width, H = canvas.height;
+    const tw = Math.ceil(W / T) * T, th = Math.ceil(H / T) * T, pad = IE.padEdge(canvas, PD);
+    const big = IE.mk(tw + PD * 2, th + PD * 2), bx = IE.ctx(big); bx.drawImage(pad, 0, 0); bx.drawImage(pad, pad.width - 1, 0, 1, pad.height, pad.width, 0, big.width - pad.width, pad.height); bx.drawImage(pad, 0, pad.height - 1, pad.width, 1, 0, pad.height, pad.width, big.height - pad.height);
+    let out = null, sc = 0; const total = (tw / T) * (th / T); let n = 0;
+    for (let ty = 0; ty < th; ty += T) for (let tx = 0; tx < tw; tx += T) {
+      const tile = IE.cropOf(big, tx, ty, T + PD * 2, T + PD * 2), px = IE.ctx(tile).getImageData(0, 0, tile.width, tile.height).data, S2 = tile.width * tile.height, data = new Float32Array(3 * S2);
+      for (let i = 0; i < S2; i++) { data[i] = px[i * 4] / 255; data[S2 + i] = px[i * 4 + 1] / 255; data[2 * S2 + i] = px[i * 4 + 2] / 255; }
+      const r = await ai.call({ type: 'run', data, w: tile.width, h: tile.height }, [data.buffer]), od = r.data, oh = r.dims[r.dims.length - 2], ow = r.dims[r.dims.length - 1];
+      if (!out) { sc = ow / tile.width; out = IE.mk(Math.round(tw * sc), Math.round(th * sc)); }
+      const tc = IE.mk(ow, oh), tcx = IE.ctx(tc), im = tcx.createImageData(ow, oh), plane = ow * oh;
+      for (let i = 0; i < plane; i++) { im.data[i * 4] = IE.clamp(od[i] * 255, 0, 255); im.data[i * 4 + 1] = IE.clamp(od[plane + i] * 255, 0, 255); im.data[i * 4 + 2] = IE.clamp(od[2 * plane + i] * 255, 0, 255); im.data[i * 4 + 3] = 255; }
+      tcx.putImageData(im, 0, 0);
+      const ip = Math.round(PD * sc), it = Math.round(T * sc); IE.ctx(out).drawImage(tc, ip, ip, it, it, Math.round(tx * sc), Math.round(ty * sc), it, it);
+      n++; if (ed.busyEl) ed.busyEl.setText(_t("Working…") + ' ' + Math.round((n / total) * 100) + '%'); await yieldUi();
+    }
+    return IE.cropOf(out, 0, 0, Math.round(W * sc), Math.round(H * sc));
+  },
+  async aiInpaint(ed, canvas, mask) {
+    this.aiNeed('wm'); const cfg = this.aiCfg('wm'), blob = await new Promise((res) => canvas.toBlob(res, 'image/png')), mb = await new Promise((res) => mask.toBlob(res, 'image/png'));
+    const out = await this.aiApi('wm', [[cfg.api.imageField || 'image', blob], [cfg.api.maskField || 'mask', mb]]);
+    const o = IE.mk(canvas.width, canvas.height); IE.ctx(o).drawImage(out, 0, 0, o.width, o.height); return o;
+  },
+});
+class FFMAiConfigModal extends Modal {
+  constructor(app, plugin, task) { super(app); this.plugin = plugin; this.task = task || 'bg'; }
+  onOpen() { this.modalEl.addClass('ffm-rule-modal'); makeFloatingModal(this, this.plugin, 'ai'); this.titleEl.setText(_t("AI settings")); this.render(); }
+  onClose() { this.contentEl.empty(); }
+  render() {
+    const el = this.contentEl, top = el.scrollTop, p = this.plugin; el.empty();
+    this.tabsEl = el.createDiv({ cls: 'ffm-ie-tabs ffm-ai-tabs' });
+    IE_AI_TASKS.forEach(([k, l]) => { const t = this.tabsEl.createDiv({ cls: 'ffm-ie-tab' + (k === this.task ? ' is-active' : ''), text: _t(l) }); t.onclick = () => { this.task = k; this.render(); }; });
+    const info = IE_AI_TASKS.find((x) => x[0] === this.task), cfg = p.aiCfg(this.task), modes = info[2];
+    const sec = el.createDiv({ cls: 'ffm-re-sec' }); sec.createDiv({ cls: 're-title ffm-re-title', text: _t(info[1]) });
+    new Setting(sec).setName(_t("Method")).setDesc(_t("AI runs only when you press its button. Nothing is sent anywhere unless you set an API address yourself"))
+      .addDropdown((d) => { d.addOption('none', _t("Not set up")); if (modes.includes('api')) d.addOption('api', _t("HTTP API (your own server or service)")); if (modes.includes('onnx')) d.addOption('onnx', _t("Local ONNX model")); d.setValue(cfg.mode).onChange(async (v) => { cfg.mode = v; await p.saveSettings(); this.render(); }); });
+    const sv = async () => { await p.saveSettings(); };
+    const txt = (s, name, desc, obj, key, ph, pw) => new Setting(s).setName(name).setDesc(desc || '').addText((t) => { t.setPlaceholder(ph || '').setValue(String(obj[key] == null ? '' : obj[key])).onChange(async (v) => { obj[key] = v.trim(); await sv(); }); if (pw) t.inputEl.type = 'password'; t.inputEl.style.width = '100%'; });
+    if (cfg.mode === 'api') {
+      const a = cfg.api;
+      txt(sec, _t("API address"), _t("The plugin sends a multipart/form-data POST request"), a, 'url', 'http://localhost:7000/api/remove');
+      txt(sec, _t("Image field name"), '', a, 'imageField', 'image');
+      if (this.task === 'wm') txt(sec, _t("Mask field name"), _t("White pixels in the mask are the areas to remove"), a, 'maskField', 'mask');
+      txt(sec, _t("Extra form fields (JSON)"), _t("e.g. {\"model\": \"u2net\"}. For super resolution the field \"scale\" is added automatically"), a, 'params', '{}');
+      txt(sec, _t("Auth header name"), '', a, 'header', 'Authorization'); txt(sec, _t("Auth value prefix"), '', a, 'prefix', 'Bearer '); txt(sec, _t("API key"), _t("Saved in this plugin's data file in plain text"), a, 'key', '', true);
+      new Setting(sec).setName(_t("Response")).setDesc(_t("Image bytes, or JSON that holds a base64 string / URL"))
+        .addDropdown((d) => d.addOption('image', _t("Image file")).addOption('json', _t("JSON")).setValue(a.resp || 'image').onChange(async (v) => { a.resp = v; await sv(); this.render(); }));
+      if (a.resp === 'json') txt(sec, _t("JSON path"), _t("e.g. image or data.result"), a, 'path', 'image');
+      if (this.task === 'bg') new Setting(sec).setName(_t("Returned image is")).addDropdown((d) => d.addOption('cutout', _t("A cut-out (transparent background)")).addOption('mask', _t("A black & white mask")).setValue(a.kind || 'cutout').onChange(async (v) => { a.kind = v; await sv(); }));
+      new Setting(sec).addButton((b) => b.setButtonText(_t("Test the address")).onClick(async () => { try { const r = await obsidian.requestUrl({ url: a.url, method: 'OPTIONS', throw: false }); new Notice(_t("The server answered (HTTP {0})", r.status)); } catch (e) { new Notice(_t("Cannot reach the server: ") + (e.message || e)); } }));
+    } else if (cfg.mode === 'onnx') {
+      const o = cfg.onnx;
+      txt(sec, _t("Model file"), _t("A .onnx file: URL, local path, or a path inside the vault. It is cached after the first download"), o, 'model', 'D:\\models\\model.onnx');
+      txt(sec, _t("ONNX Runtime location"), _t("Folder URL that holds ort.min.js and the .wasm files (cached after the first use). Default: the jsDelivr copy of onnxruntime-web 1.14"), o, 'runtime', IE_ORT_BASE);
+      if (this.task === 'bg') { txt(sec, _t("Input size (px)"), '', o, 'size', '1024'); txt(sec, _t("Mean (R,G,B)"), '', o, 'mean', '0.485,0.456,0.406'); txt(sec, _t("Std (R,G,B)"), '', o, 'std', '0.229,0.224,0.225'); }
+      else { txt(sec, _t("Tile size (px)"), _t("The image is processed in tiles. Use the input size your model expects"), o, 'tile', '128'); txt(sec, _t("Tile overlap (px)"), '', o, 'pad', '8'); }
+      new Setting(sec).addButton((b) => b.setButtonText(_t("Clear AI cache")).onClick(() => p.aiClearCache()));
+    }
+    const lk = el.createDiv({ cls: 'ffm-re-sec' }); lk.createDiv({ cls: 'ffm-re-title', text: _t("Open-source projects (MIT license)") });
+    lk.createDiv({ cls: 'ffm-re-hint', text: _t("Only projects whose LICENSE file is MIT are listed. The buttons open the project page, where you choose and download a model or run the server yourself. Check each model's own license before use") });
+    (IE_AI_LINKS[this.task] || []).concat(IE_AI_LINKS.rt).forEach(([name, url]) => {
+      new Setting(lk).setName(name).setDesc(url + (url.includes('onnxruntime') ? ' · ' + _t("Runtime used by the local ONNX method") : '')).addButton((b) => b.setButtonText(_t("Open page / download")).onClick(() => window.open(url)))
+        .addExtraButton((b) => b.setIcon('copy').setTooltip(_t("Copy the link")).onClick(() => { navigator.clipboard.writeText(url); new Notice(_t("Copied")); }));
+    });
+    const foot = el.createDiv({ cls: 'ffm-re-foot' }); new Setting(foot).addButton((b) => b.setButtonText(_t("Close")).setCta().onClick(() => this.close()));
+    el.scrollTop = top;
+  }
+}
 class ImageEditorModal extends Modal {
   constructor(app, plugin, items, done) {
     super(app); this.plugin = plugin; this.items = items; this.done = done;
@@ -25166,7 +29314,7 @@ class ImageEditorModal extends Modal {
     this.stage.addEventListener('wheel', (e) => { if (e.ctrlKey) { e.preventDefault(); this.zoomBy(e.deltaY < 0 ? 1.15 : 0.87); } }, { passive: false });
     this.wrap.addEventListener('pointerdown', (e) => this.onPtr('down', e)); this.wrap.addEventListener('pointermove', (e) => this.onPtr('move', e)); this.wrap.addEventListener('pointerup', (e) => this.onPtr('up', e));
     this.ro = new ResizeObserver(() => { if (this.zoom === 'fit') this.applyZoom(); }); this.ro.observe(this.stage);
-    IE.hooks.ai = (canvas) => this.plugin.aiMask(this, canvas);
+    IE.hooks.ai = (canvas) => this.plugin.aiMask(this, canvas); IE.hooks.sr = (canvas, p) => this.plugin.aiSuperRes(this, canvas, p); IE.hooks.inpaint = (c, m) => this.plugin.aiInpaint(this, c, m);
     this.loadDocs();
   }
   close() {
@@ -25175,7 +29323,7 @@ class ImageEditorModal extends Modal {
   }
   onClose() {
     if (this.ro) this.ro.disconnect();
-    if (this.ai) { this.ai.worker.terminate(); Object.values(this.ai.urls).forEach((u) => URL.revokeObjectURL(u)); this.ai = null; }
+    if (this.aiS) { Object.values(this.aiS).forEach((a) => { try { a.worker.terminate(); Object.values(a.urls).forEach((u) => URL.revokeObjectURL(u)); } catch (e) { /* ignore */ } }); this.aiS = null; }
     this.contentEl.empty(); if (this.done) this.done();
   }
   async work(fn, label) { // 顯示忙碌遮罩
@@ -25220,7 +29368,7 @@ class ImageEditorModal extends Modal {
     const p = op.p || {};
     switch (op.type) {
       case 'crop': case 'cropShape': return _t("Crop"); case 'rotate': return _t("Rotate") + ' ' + (Math.round(p.deg * 10) / 10) + '°'; case 'flip': case 'mirror': return _t("Flip & mirror"); case 'resize': return _t("Resize"); case 'extend': return _t("Canvas");
-      case 'adjust': return _t("Adjust"); case 'channels': return _t("Color channels"); case 'draw': return _t("Draw"); case 'mosaic': return _t("Mosaic"); case 'removeColor': case 'removeAI': return _t("Remove background"); case 'watermark': return _t("Watermark");
+      case 'adjust': return _t("Adjust"); case 'channels': return _t("Color channels"); case 'draw': return _t("Draw"); case 'mosaic': return _t("Mosaic"); case 'removeColor': case 'removeAI': return _t("Remove background"); case 'watermark': return _t("Watermark"); case 'perspective': return _t("Perspective"); case 'upscale': case 'aiSR': return _t("Upscale"); case 'inpaint': return _t("Remove watermark"); case 'filter': return _t("Filters"); case 'bw': return _t("Black & white"); case 'blur': return _t("Blur"); case 'pixel': return _t("Pixel art"); case 'round': return _t("Round corners"); case 'border': return _t("Border"); case 'alpha': return _t("Transparency"); case 'sticker': return _t("Stickers");
     }
     return op.type;
   }
@@ -25315,6 +29463,8 @@ class ImageEditorModal extends Modal {
   addDoc(canvas, name, from) { const d = { id: uid(), item: from.item, name, orig: canvas, cur: canvas, hist: [], redo: [], checked: true, fresh: true, saved: false }; this.docs.splice(this.i + 1, 0, d); this.i++; this.proxy = null; this.showCur(); this.renderStrip(); }
   /* ---------- 控制項小工具 ---------- */
   setTool(id) {
+    const MERGED = { adjust: ['tone', 'adjust'], color: ['tone', 'color'], filter: ['tone', 'filter'], draw: ['paint', 'draw'], mosaic: ['paint', 'mosaic'], sticker: ['paint', 'sticker'], wmadd: ['mark', 'wmadd'], wmdel: ['mark', 'wmdel'], rzsize: ['resize', 'rzsize'], rzup: ['resize', 'rzup'] };
+    if (MERGED[id]) { this[MERGED[id][0] + 'Tab'] = MERGED[id][1]; id = MERGED[id][0]; } // toneTab / paintTab / markTab / resizeTab
     this.endPreview(); this.T = {}; this.tool = id;
     this.rail.querySelectorAll('.ffm-ie-tool').forEach((b) => b.toggleClass('is-active', b.dataset.tool === id));
     const p = this.panel; p.empty(); this.wrap.toggleClass('is-crop', id === 'crop'); this.wrap.querySelectorAll('.ffm-ie-crop').forEach((x) => x.remove());
@@ -25369,9 +29519,9 @@ Object.assign(ImageEditorModal.prototype, {
     [['l2r', "Left → right"], ['r2l', "Right → left"], ['t2b', "Top → bottom"], ['b2t', "Bottom → top"]].forEach(([k, l]) => this.btn(m, _t(l), () => this.convert({ type: 'mirror', p: { mode: k } })));
   },
   /* ===== 縮放／調整尺寸 ===== */
-  tool_resize(p) {
+  tool_rzsize(p) {
     const T = this.T; T.mode = this.rzMode || 'pct';
-    const redraw = (m) => { this.rzMode = m; this.setTool('resize'); };
+    const redraw = (m) => { this.rzMode = m; this.setTool('rzsize'); };
     this.tabs(p, [['pct', _t("Percent")], ['px', _t("Pixels")], ['fit', _t("Fit within")]], T.mode, redraw);
     this.targetsNote(p);
     const c = this.baseOf(this.doc), num = (label, v, on) => { const r = this.row(p, label), i = r.createEl('input', { type: 'number', cls: 'ffm-ie-num wide' }); i.value = v; i.min = 1; i.onchange = () => on(Number(i.value)); r.createSpan({ cls: 'ffm-ie-unit', text: 'px' }); return i; };
@@ -25387,7 +29537,7 @@ Object.assign(ImageEditorModal.prototype, {
       let w = 1920, h = 1080, up = false; num(_t("Max width"), w, (v) => { w = v; }); num(_t("Max height"), h, (v) => { h = v; }); this.check(p, _t("Also enlarge smaller images"), false, (v) => { up = v; });
       this.btn(this.btns(p), _t("Convert"), () => this.convert({ type: 'resize', p: { mode: 'fit', w, h, enlarge: up } }), true, 'check');
     }
-    T.onDoc = () => this.setTool('resize');
+    T.onDoc = () => this.setTool('rzsize');
   },
   /* ===== 延伸畫布 ===== */
   tool_canvas(p) {
@@ -25555,13 +29705,11 @@ Object.assign(ImageEditorModal.prototype, {
     this.targetsNote(p);
     IE.hooks.ai = (canvas) => this.plugin.aiMask(this, canvas);
     if (method === 'ai') {
-      this.select(p, _t("Model"), Object.entries(IE_AI_MODELS).map(([k, m]) => [k, _t(m.label)]), c.aiModel, (v) => { c.aiModel = v; this.save(); });
-      const r = this.row(p, _t("Custom model")), i = r.createEl('input', { type: 'text', cls: 'ffm-ie-wide' }); i.value = c.aiCustom || ''; i.placeholder = _t("URL or local .onnx path (optional)"); i.onchange = () => { c.aiCustom = i.value.trim(); this.save(); };
       this.check(p, _t("Soft edges"), c.aiSoft !== false, (v) => { c.aiSoft = v; this.save(); });
-      this.note(p, _t("The first run downloads the model and the ONNX runtime (cached afterwards, works offline). Needs the desktop app"));
+      this.aiBtn(p, 'bg');
+      this.note(p, _t("Uses the AI method you set up (HTTP API or a local ONNX model). Nothing is downloaded or sent until you set one up and press the button"));
       const b = this.btns(p);
       this.btn(b, _t("Remove background"), () => this.convert({ type: 'removeAI', p: { soft: c.aiSoft !== false } }).catch((e) => new Notice(_t("AI background removal failed: {0}", e.message || e), 8000)), true, 'wand-2');
-      this.btn(b, _t("Clear AI cache"), () => this.plugin.aiClearCache());
     } else {
       const C = (T.c = { mode: 'edge', color: '', tol: 25, feather: 1 }), op = () => ({ type: 'removeColor', p: { ...C } }), upd = () => this.livePreview(op);
       this.select(p, _t("Range"), [['edge', _t("Connected to the border")], ['global', _t("Everywhere in the image")]], C.mode, (v) => { C.mode = v; upd(); });
@@ -25575,10 +29723,10 @@ Object.assign(ImageEditorModal.prototype, {
     }
   },
   /* ===== 水印（文字／圖片） ===== */
-  tool_mark(p) {
+  tool_wmadd(p) {
     const T = this.T, M = (T.m = this.markSt || (this.markSt = { t: 'text', text: '© Watermark', font: 'sans-serif', sizeN: 0.06, color: '#ffffff', bold: false, stroke: false, strokeColor: '#000000', shadow: true, op: 0.6, rot: 0, pos: 'br', mN: 0.03, gapN: 0.6, scaleN: 0.25, src: '' }));
     const op = () => (M.t === 'image' && !M.src ? null : { type: 'watermark', p: { ...M } }), upd = () => this.livePreview(op);
-    this.tabs(p, [['text', _t("Text")], ['image', _t("Image")]], M.t, (m) => { M.t = m; this.setTool('mark'); });
+    this.tabs(p, [['text', _t("Text")], ['image', _t("Image")]], M.t, (m) => { M.t = m; this.setTool('wmadd'); });
     this.targetsNote(p);
     if (M.t === 'text') {
       const r = this.row(p, _t("Text")), ta = r.createEl('textarea', { cls: 'ffm-ie-wide' }); ta.rows = 2; ta.value = M.text; ta.oninput = () => { M.text = ta.value; upd(); };
@@ -25589,7 +29737,7 @@ Object.assign(ImageEditorModal.prototype, {
     } else {
       const r = this.row(p, _t("Image")), b = r.createEl('button', { text: M.src ? _t("Change image…") : _t("Choose an image…") }), f = r.createEl('input', { type: 'file' }); f.accept = 'image/*'; f.hide();
       b.onclick = () => f.click();
-      f.onchange = () => { const file = f.files && f.files[0]; if (!file) return; const fr = new FileReader(); fr.onload = async () => { try { const c = await IE.loadSrc(fr.result); let src = fr.result; if (Math.max(c.width, c.height) > 1200) { src = IE.scaleTo(c, ...IE.fit(c.width, c.height, 1200)).toDataURL('image/png'); } M.src = src; this.setTool('mark'); } catch (e) { new Notice(_t("Cannot read that image")); } }; fr.readAsDataURL(file); };
+      f.onchange = () => { const file = f.files && f.files[0]; if (!file) return; const fr = new FileReader(); fr.onload = async () => { try { const c = await IE.loadSrc(fr.result); let src = fr.result; if (Math.max(c.width, c.height) > 1200) { src = IE.scaleTo(c, ...IE.fit(c.width, c.height, 1200)).toDataURL('image/png'); } M.src = src; this.setTool('wmadd'); } catch (e) { new Notice(_t("Cannot read that image")); } }; fr.readAsDataURL(file); };
       this.slider(p, _t("Size (% of width)"), 2, 100, 1, M.scaleN * 100, (v) => { M.scaleN = v / 100; upd(); });
     }
     this.slider(p, _t("Opacity"), 5, 100, 1, M.op * 100, (v) => { M.op = v / 100; upd(); }); this.slider(p, _t("Rotation"), -180, 180, 1, M.rot, (v) => { M.rot = v; upd(); }, '°');
@@ -25604,12 +29752,17 @@ Object.assign(ImageEditorModal.prototype, {
   encOpts() { const c = this.cfg; return { fmt: c.fmt, q: c.q / 100, maxKB: c.maxKB || 0, png8: !!c.png8, colors: c.colors || 256, bg: c.jpgBg || '#ffffff', maxSide: c.maxSide || 0 }; },
   async exportDocs(list) {
     if (this.guardPending()) return; const c = this.cfg; let ok = 0, last = '';
+    const prog = list.length > 1 ? new FFMProgressModal(this.app, this.plugin, _t("Saving images"), list.length) : null; if (prog) prog.open();
+    let cancelled = false;
     await this.work(async () => {
       for (const d of list) {
-        try { const blob = await IE.encode(d.cur, this.encOpts()), r = await this.plugin.ieWrite(d, blob, c.fmt, c); d.saved = true; ok++; last = r.path; }
+        if (prog) { try { await prog.next(d.name); } catch (e) { cancelled = true; break; } }
+        try { const blob = await IE.encode(d.cur, this.encOpts()), r = await this.plugin.ieWrite(d, blob, c.fmt, c); d.saved = true; ok++; last = r.path; if (prog) prog.addOut(r.path); }
         catch (e) { console.error(e); new Notice(_t("Save failed ({0}): {1}", d.name, e.message || e), 6000); }
       }
     }, _t("Saving…"));
+    if (ok) this.plugin.logExport(prog ? prog.outs : (last ? [last] : []), _t("Images"));
+    if (prog) prog.finish({ state: cancelled ? 'cancelled' : 'done', text: cancelled ? _t("Export was cancelled: {0} files done", ok) : _t("Exported {0} files", ok) });
     if (ok) new Notice(ok === 1 ? _t("Saved: {0}", last) : _t("Saved {0} images", ok)); if (ok) this.dirtyOut = true;
   },
   tool_export(p) {
@@ -25622,7 +29775,7 @@ Object.assign(ImageEditorModal.prototype, {
     }
     if (c.fmt === 'jpeg') this.color(p, _t("Background for transparency"), c.jpgBg || '#ffffff', (v) => { c.jpgBg = v || '#ffffff'; this.save(); });
     if (c.fmt === 'png') { this.check(p, _t("Reduce colors (PNG-8, smaller file)"), c.png8, (v) => { c.png8 = v; this.save(); redraw(); }); }
-    if (c.fmt === 'png' && c.png8 || c.fmt === 'gif') this.slider(p, _t("Colors"), 2, 256, 1, c.colors || 256, (v) => { c.colors = v; this.save(); });
+    if (c.fmt === 'png' && c.png8 || c.fmt === 'gif') this.slider(p, _t("Number of colors"), 2, 256, 1, c.colors || 256, (v) => { c.colors = v; this.save(); });
     { const r = this.row(p, _t("Longest side (px, 0 = off)")), i = r.createEl('input', { type: 'number', cls: 'ffm-ie-num wide' }); i.value = c.maxSide || 0; i.min = 0; i.onchange = () => { c.maxSide = Math.max(0, Number(i.value) || 0); this.save(); }; }
     const est = this.note(p, ''); this.btn(this.btns(p), _t("Estimate file size"), () => { if (this.guardPending()) return; this.work(async () => { const b = await IE.encode(this.doc.cur, this.encOpts()); est.setText(_t("Estimated size: {0}", this.plugin.fmtSize(b.size))); }); });
     this.sub(p, _t("Save to"));
@@ -25652,6 +29805,245 @@ Object.assign(ImageEditorModal.prototype, {
       const r = await this.plugin.ieWrite({ item: list[0].item, name: list[0].name, fresh: true }, blob, 'gif', { ...c, saveMode: c.saveMode === 'overwrite' ? 'new' : c.saveMode, suffix: '_anim' });
       this.dirtyOut = true; new Notice(_t("GIF saved: {0} ({1})", r.path, this.plugin.fmtSize(blob.size)));
     }, _t("Building GIF…"));
+  },
+});
+/* ==== [Image editor] 新增工具面板 ==== */
+const IE_EMOJIS = ['😀', '😍', '😎', '🥳', '😂', '🤔', '😭', '😡', '👍', '👏', '🙏', '💪', '❤️', '🔥', '⭐', '✨', '🎉', '🎈', '🎁', '🌈', '☀️', '🌙', '⚡', '❄️', '🌸', '🍀', '🐶', '🐱', '🐼', '🦄', '🍕', '🍔', '🍰', '☕', '🚀', '💡', '📌', '✅', '❌', '❓', '❗', '💯', '🏆', '👑', '🎵', '📷', '🔔', '💬'];
+const IE_FILTERS = [['vivid', 'Vivid'], ['warm', 'Warm'], ['cool', 'Cool'], ['vintage', 'Vintage'], ['fade', 'Faded'], ['matte', 'Matte'], ['drama', 'Dramatic'], ['pop', 'Pop'], ['sepia', 'Sepia'], ['noir', 'Noir'], ['cinema', 'Cinema'], ['sunset', 'Sunset'], ['cyanotype', 'Cyanotype'], ['polaroid', 'Polaroid']];
+// ---- EXIF 解析（JPEG / PNG eXIf / WebP）----
+IE.findTiff = (u8) => {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), s4 = (o) => String.fromCharCode(u8[o], u8[o + 1], u8[o + 2], u8[o + 3]);
+  if (u8[0] === 0xFF && u8[1] === 0xD8) { let o = 2; while (o + 4 < u8.length) { if (u8[o] !== 0xFF) break; const m = u8[o + 1], len = dv.getUint16(o + 2); if (m === 0xE1 && s4(o + 4) === 'Exif') return o + 10; o += 2 + len; } }
+  else if (u8[0] === 0x89 && s4(1) === 'PNG\r') { let o = 8; while (o + 8 < u8.length) { const len = dv.getUint32(o), t = s4(o + 4); if (t === 'eXIf') return o + 8; o += 12 + len; } }
+  else if (s4(0) === 'RIFF' && s4(8) === 'WEBP') { let o = 12; while (o + 8 < u8.length) { const t = s4(o), len = dv.getUint32(o + 4, true); if (t === 'EXIF') return s4(o + 8) === 'Exif' ? o + 14 : o + 8; o += 8 + len + (len & 1); } }
+  return -1;
+};
+IE.readExif = (buf) => {
+  const u8 = new Uint8Array(buf), t0 = IE.findTiff(u8); if (t0 < 0) return null;
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), le = u8[t0] === 0x49; if (!(u8[t0] === 0x49 || u8[t0] === 0x4D)) return null;
+  const g16 = (o) => dv.getUint16(o, le), g32 = (o) => dv.getUint32(o, le), TS = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8];
+  const val = (o) => {
+    const type = g16(o + 2), cnt = g32(o + 4), sz = (TS[type] || 1) * cnt, vo = sz <= 4 ? o + 8 : t0 + g32(o + 8);
+    if (vo + sz > u8.length) return undefined;
+    if (type === 2) { let s = ''; for (let i = 0; i < cnt; i++) { const ch = u8[vo + i]; if (!ch) break; s += String.fromCharCode(ch); } return s.trim(); }
+    const one = (i) => (type === 3 ? g16(vo + i * 2) : type === 4 ? g32(vo + i * 4) : type === 1 || type === 7 ? u8[vo + i] : type === 5 ? [g32(vo + i * 8), g32(vo + i * 8 + 4)] : type === 10 ? [dv.getInt32(vo + i * 8, le), dv.getInt32(vo + i * 8 + 4, le)] : type === 8 ? dv.getInt16(vo + i * 2, le) : type === 9 ? dv.getInt32(vo + i * 4, le) : 0);
+    const arr = []; for (let i = 0; i < Math.min(cnt, 16); i++) arr.push(one(i)); return cnt === 1 ? arr[0] : arr;
+  };
+  const ifd = (off, out) => { let o = t0 + off; if (o + 2 > u8.length) return; const n = g16(o); o += 2; for (let i = 0; i < n && o + 12 <= u8.length; i++, o += 12) { try { out[g16(o)] = val(o); } catch (e) { /* skip */ } } };
+  const I0 = {}, EX = {}, GP = {}; ifd(g32(t0 + 4), I0); if (I0[0x8769]) ifd(I0[0x8769], EX); if (I0[0x8825]) ifd(I0[0x8825], GP);
+  return { I0, EX, GP };
+};
+IE.exifRows = (ex) => {
+  if (!ex) return [];
+  const { I0, EX, GP } = ex, rows = [], rat = (v) => (Array.isArray(v) && v.length === 2 && v[1] ? v[0] / v[1] : typeof v === 'number' ? v : null), add = (k, v) => { if (v !== undefined && v !== null && v !== '') rows.push([k, String(v)]); };
+  add(_t("Camera maker"), I0[0x010F]); add(_t("Camera model"), I0[0x0110]); add(_t("Lens"), EX[0xA434]); add(_t("Software"), I0[0x0131]); add(_t("Artist"), I0[0x013B]); add(_t("Copyright"), I0[0x8298]);
+  add(_t("Date taken"), EX[0x9003] || I0[0x0132]); const orient = I0[0x0112]; if (orient) add(_t("Orientation"), orient);
+  const et = rat(EX[0x829A]); if (et) add(_t("Exposure time"), et < 1 ? '1/' + Math.round(1 / et) + ' s' : et + ' s');
+  const fn = rat(EX[0x829D]); if (fn) add(_t("Aperture"), 'f/' + Math.round(fn * 10) / 10);
+  const iso = Array.isArray(EX[0x8827]) ? EX[0x8827][0] : EX[0x8827]; if (iso) add('ISO', iso);
+  const fl = rat(EX[0x920A]); if (fl) add(_t("Focal length"), Math.round(fl * 10) / 10 + ' mm'); const f35 = EX[0xA405]; if (f35) add(_t("35mm equivalent"), f35 + ' mm');
+  if (EX[0x9209] !== undefined) add(_t("Flash"), EX[0x9209] & 1 ? _t("Fired") : _t("Did not fire"));
+  if (EX[0xA403] !== undefined) add(_t("White balance"), EX[0xA403] ? _t("Manual") : _t("Auto"));
+  if (EX[0xA002] && EX[0xA003]) add(_t("Pixel size (EXIF)"), EX[0xA002] + ' × ' + EX[0xA003]);
+  const xr = rat(I0[0x011A]); if (xr) add(_t("Resolution"), Math.round(xr) + ' dpi');
+  const dm = (v, ref) => { if (!Array.isArray(v) || v.length < 3) return null; const f = (x) => (Array.isArray(x) && x[1] ? x[0] / x[1] : 0), d = f(v[0]) + f(v[1]) / 60 + f(v[2]) / 3600; return (ref === 'S' || ref === 'W' ? -d : d); };
+  const la = dm(GP[2], GP[1]), lo = dm(GP[4], GP[3]);
+  if (la !== null && lo !== null) { add(_t("GPS position"), la.toFixed(6) + ', ' + lo.toFixed(6)); add(_t("Map link"), 'https://www.openstreetmap.org/?mlat=' + la.toFixed(6) + '&mlon=' + lo.toFixed(6) + '#map=16/' + la.toFixed(6) + '/' + lo.toFixed(6)); }
+  const alt = rat(GP[6]); if (alt) add(_t("Altitude"), Math.round(alt) + ' m');
+  return rows;
+};
+const ieFmtBytes = (n) => (n >= 1048576 ? (n / 1048576).toFixed(2) + ' MB' : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B');
+const ieGcd = (a, b) => (b ? ieGcd(b, a % b) : a);
+Object.assign(ImageEditorModal.prototype, {
+  aiBtn(p, task) { const b = this.plugin.aiReady(task); this.note(p, b ? _t("AI method: {0}", this.plugin.aiCfg(task).mode === 'api' ? 'HTTP API' : 'ONNX') : _t("AI is not set up yet")); this.btn(this.btns(p), _t("AI settings"), () => new FFMAiConfigModal(this.app, this.plugin, task).open(), false, 'settings'); },
+  /* ===== 透視校正 ===== */
+  tool_perspective(p) {
+    const T = this.T, c = this.shownOf(this.doc); this.targetsNote(p);
+    let pts = (this._psPts && this._psFor === this.baseOf(this.doc)) ? this._psPts.map((q) => q.slice()) : [[0.12, 0.12], [0.88, 0.12], [0.88, 0.88], [0.12, 0.88]]; let drag = -1;
+    this._psFor = this.baseOf(this.doc);
+    const op = () => ({ type: 'perspective', p: { pts: pts.map((q) => q.slice()), w: T.w || 0, h: T.h || 0 } });
+    const pvBox = p.createDiv({ cls: 'ffm-ie-minipv' }), pv = pvBox.createEl('canvas'); let tok = 0;
+    const drawPv = () => { cancelAnimationFrame(this._pvRaf); this._pvRaf = requestAnimationFrame(async () => { const my = ++tok; try { const r = await IE.run(this.getProxy(), op()); if (my !== tok) return; const k = Math.min(1, 260 / r.width, 200 / r.height); pv.width = Math.max(1, Math.round(r.width * k)); pv.height = Math.max(1, Math.round(r.height * k)); pv.getContext('2d').drawImage(r, 0, 0, pv.width, pv.height); } catch (e) { /* ignore */ } }); };
+    T.drawOv = (x, W, H) => {
+      x.save(); x.strokeStyle = 'rgba(80,160,255,.95)'; x.fillStyle = 'rgba(80,160,255,.15)'; x.lineWidth = 2; x.beginPath(); pts.forEach((q, i) => (i ? x.lineTo(q[0] * W, q[1] * H) : x.moveTo(q[0] * W, q[1] * H))); x.closePath(); x.fill(); x.stroke();
+      pts.forEach((q, i) => { x.beginPath(); x.arc(q[0] * W, q[1] * H, 9, 0, Math.PI * 2); x.fillStyle = '#fff'; x.fill(); x.stroke(); x.fillStyle = '#1b6ef3'; x.font = '11px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(String(i + 1), q[0] * W, q[1] * H); });
+      x.restore();
+    };
+    T.ptr = {
+      down: (e, n) => { const W = this.ov.width, H = this.ov.height; let best = -1, bd = 1e9; pts.forEach((q, i) => { const d = Math.hypot((q[0] - n[0]) * W, (q[1] - n[1]) * H); if (d < bd) { bd = d; best = i; } }); if (bd < 28) { drag = best; e.preventDefault(); this.wrap.setPointerCapture(e.pointerId); } },
+      move: (e, n) => { if (drag < 0) return; pts[drag] = [n[0], n[1]]; this._psPts = pts; this.drawOv(); drawPv(); },
+      up: () => { drag = -1; this._psPts = pts; drawPv(); },
+    };
+    this.note(p, _t("Drag the four corners onto the corners of the area you want to straighten (1 top-left, 2 top-right, 3 bottom-right, 4 bottom-left)"));
+    this.check(p, _t("Set the output size myself"), !!T.w, (v) => { T.w = v ? Math.round(c.width) : 0; T.h = v ? Math.round(c.height) : 0; this.setTool('perspective'); });
+    if (T.w) { this.slider(p, _t("Width"), 16, 8000, 1, T.w, (v) => { T.w = v; drawPv(); }, 'px'); this.slider(p, _t("Height"), 16, 8000, 1, T.h, (v) => { T.h = v; drawPv(); }, 'px'); }
+    const b = this.btns(p);
+    this.btn(b, _t("Reset corners"), () => { pts = [[0.12, 0.12], [0.88, 0.12], [0.88, 0.88], [0.12, 0.88]]; this._psPts = pts; this.drawOv(); drawPv(); });
+    this.btn(b, _t("Convert"), () => this.convert(op()).then(() => { this._psPts = null; this.setTool('perspective'); }), true, 'check');
+    this.note(p, _t("The small picture above shows the result. Convert applies it as a step you can still cancel"));
+    T.onDoc = () => { drawPv(); };
+    drawPv();
+  },
+  /* ===== 合併的工具：調整＋色彩通道＋濾鏡；繪製＋馬賽克＋貼圖 ===== */
+  tool_tone(p) { const t = this.toneTab || 'adjust'; this.tabs(p, [['adjust', _t("Adjust")], ['color', _t("Color channels")], ['filter', _t("Filters")]], t, (k) => this.setTool(k)); this['tool_' + t](p); },
+  tool_resize(p) { const t = this.resizeTab || 'rzsize'; this.tabs(p, [['rzsize', _t("Resize")], ['rzup', _t("Upscale")]], t, (k) => this.setTool(k)); this['tool_' + t](p); },
+  tool_mark(p) { const t = this.markTab || 'wmadd'; this.tabs(p, [['wmadd', _t("Add watermark")], ['wmdel', _t("Remove watermark")]], t, (k) => this.setTool(k)); this['tool_' + t](p); },
+  tool_paint(p) { const t = this.paintTab || 'draw'; this.tabs(p, [['draw', _t("Draw")], ['mosaic', _t("Mosaic")], ['sticker', _t("Stickers")]], t, (k) => this.setTool(k)); this['tool_' + t](p); },
+  /* ===== 放大／超解析度 ===== */
+  tool_rzup(p) {
+    const T = this.T, S = (T.s = this.enhSt || (this.enhSt = { m: 'builtin', scale: 2, sharp: 40 })); this.targetsNote(p);
+    this.tabs(p, [['builtin', _t("High-quality upscale")], ['ai', _t("AI super resolution")]], S.m, (m) => { S.m = m; this.setTool('rzup'); });
+    this.slider(p, _t("Scale"), 1.25, 4, 0.25, S.scale, (v) => { S.scale = v; upd(); upInfo(); }, '×');
+    const op = () => (S.m === 'ai' ? { type: 'aiSR', p: { scale: S.scale } } : { type: 'upscale', p: { scale: S.scale, sharp: S.sharp } }), upd = () => {};
+    const c = this.baseOf(this.doc), info = this.note(p, '');
+    const upInfo = () => info.setText(_t("Result: {0} × {1}", Math.round(c.width * S.scale), Math.round(c.height * S.scale)));
+    upInfo();
+    if (S.m === 'builtin') { this.slider(p, _t("Sharpen"), 0, 100, 1, S.sharp, (v) => { S.sharp = v; upd(); }, '%'); this.note(p, _t("Smooth step-by-step enlargement plus sharpening. It does not invent new detail; use the AI method for that")); }
+    else { this.aiBtn(p, 'sr'); this.note(p, _t("The image is sent to the AI method you set up. Large images can take a long time")); }
+    const b = this.btns(p);
+    this.btn(b, _t("Convert"), () => { this.convert(op()).then(() => this.setTool('rzup')).catch((e) => new Notice(_t("Failed: {0}", e.message || e), 8000)); }, true, 'sparkles');
+    T.onDoc = () => { this.setTool('rzup'); };
+  },
+  /* ===== 去除浮水印／物件 ===== */
+  tool_wmdel(p) {
+    const T = this.T, S = (T.s = this.inpSt || (this.inpSt = { shape: 'brush', r: 2, grow: 0.4, engine: 'builtin' })); T.shapes = []; let cur = null; this.targetsNote(p);
+    this.tabs(p, [['builtin', _t("Built-in fill")], ['ai', _t("AI (your API)")]], S.engine, (m) => { S.engine = m; this.setTool('wmdel'); });
+    const op = () => ({ type: 'inpaint', p: { shapes: T.shapes, engine: S.engine, growN: S.grow / 100 } });
+    this.select(p, _t("Select with"), [['brush', _t("Paint with a brush")], ['rect', _t("Drag a rectangle")]], S.shape, (v) => { S.shape = v; this.setTool('wmdel'); });
+    if (S.shape === 'brush') this.slider(p, _t("Brush size (% of width)"), 0.3, 12, 0.1, S.r, (v) => { S.r = v; });
+    this.slider(p, _t("Grow the selection"), 0, 3, 0.1, S.grow, (v) => { S.grow = v; }, '%');
+    T.drawOv = (x, W, H) => { x.save(); x.fillStyle = 'rgba(255,60,60,.35)'; x.strokeStyle = 'rgba(255,60,60,.6)'; x.lineCap = x.lineJoin = 'round'; T.shapes.concat(cur ? [cur] : []).forEach((s) => { if (s.t === 'rect') x.fillRect(s.x * W, s.y * H, s.w * W, s.h * H); else { x.lineWidth = Math.max(1, s.r * 2 * W); x.beginPath(); s.pts.forEach((q, i) => (i ? x.lineTo(q[0] * W, q[1] * H) : x.moveTo(q[0] * W, q[1] * H))); if (s.pts.length === 1) x.lineTo(s.pts[0][0] * W + 0.01, s.pts[0][1] * H); x.stroke(); } }); x.restore(); };
+    T.ptr = {
+      down: (e, n) => { e.preventDefault(); this.wrap.setPointerCapture(e.pointerId); cur = S.shape === 'rect' ? { t: 'rect', x: n[0], y: n[1], w: 0, h: 0, ox: n[0], oy: n[1] } : { t: 'brush', r: S.r / 100, pts: [n] }; this.drawOv(); },
+      move: (e, n) => { if (!cur) return; if (cur.t === 'rect') { cur.x = Math.min(cur.ox, n[0]); cur.y = Math.min(cur.oy, n[1]); cur.w = Math.abs(n[0] - cur.ox); cur.h = Math.abs(n[1] - cur.oy); } else cur.pts.push(n); this.drawOv(); },
+      up: () => { if (!cur) return; if (cur.t === 'rect') { delete cur.ox; delete cur.oy; if (cur.w < 0.003 || cur.h < 0.003) cur = null; } if (cur) T.shapes.push(cur); cur = null; this.drawOv(); },
+    };
+    if (S.engine === 'ai') { this.aiBtn(p, 'wm'); IE.hooks.inpaint = (c, m) => this.plugin.aiInpaint(this, c, m); this.note(p, _t("The image and the mask are sent to your API. White mask pixels = the area to remove")); }
+    else this.note(p, _t("Fills the painted area from the pixels around it. Works best on small marks over simple backgrounds; use the AI method for busy backgrounds"));
+    const b = this.btns(p);
+    this.btn(b, _t("Clear selection"), () => { T.shapes = []; this.drawOv(); });
+    this.btn(b, _t("Remove"), () => { if (!T.shapes.length) { new Notice(_t("Select an area first")); return; } this.convert(op()).then(() => { T.shapes = []; this.drawOv(); }).catch((e) => new Notice(_t("Failed: {0}", e.message || e), 8000)); }, true, 'brush');
+  },
+  /* ===== 濾鏡／黑白／模糊／像素化 ===== */
+  tool_filter(p) {
+    const T = this.T, S = (T.s = this.fltSt || (this.fltSt = { tab: 'filter', name: 'vivid', amount: 100, vig: null, grain: 0, bw: 'gray', mix: 'normal', ct: 0, level: 128, dither: false, c1: '#101030', c2: '#ffe9c0', bl: 'gaussian', bsize: 1.5, bangle: 0, keep: 'none', brad: 30, bcy: 50, pxs: 2.5, pal: '', lv: 0, pdit: false })); this.targetsNote(p);
+    this.tabs(p, [['filter', _t("Filters")], ['bw', _t("Black & white")], ['blur', _t("Blur")], ['pixel', _t("Pixel art")]], S.tab, (m) => { S.tab = m; this.setTool('filter'); });
+    let op, upd;
+    if (S.tab === 'filter') {
+      op = () => ({ type: 'filter', p: { name: S.name, amount: S.amount, vignette: S.vig, grain: S.grain } }); upd = () => this.livePreview(op);
+      const g = p.createDiv({ cls: 'ffm-ie-presets' });
+      IE_FILTERS.forEach(([k, l]) => { const c = g.createDiv({ cls: 'ffm-ie-preset' + (S.name === k ? ' is-active' : ''), text: _t(l) }); c.onclick = () => { S.name = k; S.vig = null; g.querySelectorAll('.ffm-ie-preset').forEach((x) => x.removeClass('is-active')); c.addClass('is-active'); upd(); }; });
+      this.slider(p, _t("Strength"), 0, 100, 1, S.amount, (v) => { S.amount = v; upd(); }, '%'); this.slider(p, _t("Vignette"), 0, 100, 1, S.vig == null ? ((IE.PRESETS[S.name] || {}).vig || 0) * 100 : S.vig, (v) => { S.vig = v; upd(); }, '%'); this.slider(p, _t("Grain"), 0, 100, 1, S.grain, (v) => { S.grain = v; upd(); }, '%');
+    } else if (S.tab === 'bw') {
+      op = () => ({ type: 'bw', p: { mode: S.bw, mix: S.mix, ct: S.ct, level: S.level, dither: S.dither, c1: S.c1, c2: S.c2 } }); upd = () => this.livePreview(op);
+      this.select(p, _t("Style"), [['gray', _t("Grayscale")], ['threshold', _t("Pure black & white")], ['duotone', _t("Two-color tone")], ['invert', _t("Invert colors")]], S.bw, (v) => { S.bw = v; this.setTool('filter'); });
+      if (S.bw !== 'invert') this.select(p, _t("Channel mix"), [['normal', _t("Natural")], ['red', _t("Red filter (dark skies)")], ['green', _t("Green filter (bright foliage)")], ['blue', _t("Blue filter")], ['avg', _t("Average")]], S.mix, (v) => { S.mix = v; upd(); });
+      if (S.bw === 'gray') this.slider(p, _t("Contrast"), -50, 100, 1, S.ct, (v) => { S.ct = v; upd(); });
+      if (S.bw === 'threshold') { this.slider(p, _t("Threshold"), 1, 254, 1, S.level, (v) => { S.level = v; upd(); }); this.check(p, _t("Dither (keeps the grays as dots)"), S.dither, (v) => { S.dither = v; upd(); }); }
+      if (S.bw === 'duotone') { this.color(p, _t("Shadows"), S.c1, (v) => { S.c1 = v || '#000000'; upd(); }); this.color(p, _t("Highlights"), S.c2, (v) => { S.c2 = v || '#ffffff'; upd(); }); }
+    } else if (S.tab === 'blur') {
+      op = () => ({ type: 'blur', p: { kind: S.bl, sizeN: S.bsize / 100, angle: S.bangle, keep: S.keep, rad: S.brad / 100, cy: S.bcy / 100, feather: 0.4 } }); upd = () => this.livePreview(op);
+      this.select(p, _t("Type"), [['gaussian', _t("Gaussian")], ['motion', _t("Motion")], ['radial', _t("Zoom (radial)")]], S.bl, (v) => { S.bl = v; this.setTool('filter'); });
+      this.slider(p, _t("Amount (% of width)"), 0.2, 8, 0.1, S.bsize, (v) => { S.bsize = v; upd(); });
+      if (S.bl === 'motion') this.slider(p, _t("Angle"), 0, 180, 1, S.bangle, (v) => { S.bangle = v; upd(); }, '°');
+      this.select(p, _t("Keep sharp"), [['none', _t("Nothing (blur everything)")], ['ellipse', _t("Center (vignette blur)")], ['band', _t("Horizontal band (tilt-shift)")]], S.keep, (v) => { S.keep = v; this.setTool('filter'); });
+      if (S.keep !== 'none') { this.slider(p, _t("Sharp area size"), 5, 80, 1, S.brad, (v) => { S.brad = v; upd(); }, '%'); if (S.keep === 'band') this.slider(p, _t("Band position"), 0, 100, 1, S.bcy, (v) => { S.bcy = v; upd(); }, '%'); }
+    } else {
+      op = () => ({ type: 'pixel', p: { sizeN: S.pxs / 100, palette: S.pal, levels: S.lv, dither: S.pdit } }); upd = () => this.livePreview(op);
+      this.slider(p, _t("Pixel size (% of width)"), 0.4, 15, 0.1, S.pxs, (v) => { S.pxs = v; upd(); });
+      this.select(p, _t("Palette"), [['', _t("Original colors")], ['gameboy', 'Game Boy'], ['gray4', _t("4 grays")], ['cga', 'CGA'], ['pico8', 'PICO-8']], S.pal, (v) => { S.pal = v; upd(); });
+      this.slider(p, _t("Colors per channel (0 = off)"), 0, 16, 1, S.lv, (v) => { S.lv = v; upd(); });
+      this.check(p, _t("Dither"), S.pdit, (v) => { S.pdit = v; upd(); });
+    }
+    const b = this.btns(p);
+    this.btn(b, _t("Exit preview"), () => this.endPreview(), false, 'eye-off');
+    this.btn(b, _t("Convert"), () => this.convert(op()).then(() => this.setTool('filter')), true, 'check');
+    T.onDoc = upd; upd();
+  },
+  /* ===== 邊框／圓角／透明背景 ===== */
+  tool_frame(p) {
+    const T = this.T, S = (T.s = this.frmSt || (this.frmSt = { tab: 'border', w: 3, color: '#ffffff', color2: '#000000', style: 'solid', inside: false, rr: 0, round: 15, bg: '', mode: 'key', tol: 20, soft: 10, kc: '#ffffff', op: 100, flat: '#ffffff' })); this.targetsNote(p);
+    this.tabs(p, [['border', _t("Border")], ['round', _t("Round corners")], ['alpha', _t("Transparency")]], S.tab, (m) => { S.tab = m; this.setTool('frame'); });
+    let op, upd;
+    if (S.tab === 'border') {
+      op = () => ({ type: 'border', p: { wN: S.w / 100, color: S.color, color2: S.color2, style: S.style, inside: S.inside, rN: S.rr / 100 } }); upd = () => { if (S.inside) this.livePreview(op); else this.endPreview(); };
+      this.select(p, _t("Style"), [['solid', _t("Solid")], ['double', _t("Double line")], ['dashed', _t("Dashed")], ['shadow', _t("Drop shadow")]], S.style, (v) => { S.style = v; upd(); });
+      this.slider(p, _t("Width (% of the short side)"), 0.2, 20, 0.1, S.w, (v) => { S.w = v; upd(); }); this.color(p, _t("Color"), S.color, (v) => { S.color = v || '#ffffff'; upd(); });
+      if (S.style === 'double' || S.style === 'dashed') this.color(p, _t("Line color"), S.color2, (v) => { S.color2 = v || '#000000'; upd(); });
+      this.slider(p, _t("Outer corner radius"), 0, 50, 1, S.rr, (v) => { S.rr = v; upd(); }, '%'); this.check(p, _t("Draw inside the image (keep the size)"), S.inside, (v) => { S.inside = v; upd(); });
+    } else if (S.tab === 'round') {
+      op = () => ({ type: 'round', p: { rN: S.round / 100, bg: S.bg } }); upd = () => this.livePreview(op);
+      this.slider(p, _t("Radius (% of the short side)"), 0, 50, 1, S.round, (v) => { S.round = v; upd(); }, '%'); this.note(p, _t("50% on a square image makes a circle"));
+      this.color(p, _t("Corner color"), S.bg, (v) => { S.bg = v; upd(); }, true); this.note(p, _t("Empty = transparent corners (save as PNG / WebP)"));
+    } else {
+      op = () => ({ type: 'alpha', p: { mode: S.mode, tol: S.tol, soft: S.soft, color: S.mode === 'flatten' ? S.flat : S.kc, opacity: S.op } }); upd = () => this.livePreview(op);
+      this.select(p, _t("Action"), [['key', _t("Make a color transparent")], ['luma', _t("Transparent where dark (luminance → alpha)")], ['lumaInv', _t("Transparent where bright")], ['opacity', _t("Change overall opacity")], ['flatten', _t("Fill transparent areas with a color")]], S.mode, (v) => { S.mode = v; this.setTool('frame'); });
+      if (S.mode === 'key') { const cf = this.color(p, _t("Color"), S.kc, (v) => { S.kc = v || '#ffffff'; upd(); }); this.slider(p, _t("Tolerance"), 0, 100, 1, S.tol, (v) => { S.tol = v; upd(); }, '%'); this.slider(p, _t("Edge softness"), 0, 50, 1, S.soft, (v) => { S.soft = v; upd(); }, '%'); T.ptr = { down: (e, n) => { const rgb = this.pixelAt(n).slice(0, 3); S.kc = fmtColor('hex', rgb); cf.set(S.kc); upd(); } }; this.note(p, _t("Click the image to pick the color")); }
+      if (S.mode === 'opacity') this.slider(p, _t("Opacity"), 0, 100, 1, S.op, (v) => { S.op = v; upd(); }, '%');
+      if (S.mode === 'flatten') this.color(p, _t("Fill color"), S.flat, (v) => { S.flat = v || '#ffffff'; upd(); });
+      this.note(p, _t("For AI background removal use the \"Remove background\" tool"));
+    }
+    const fb = this.btns(p); this.btn(fb, _t("Exit preview"), () => this.endPreview(), false, 'eye-off');
+    this.btn(fb, _t("Convert"), () => this.convert(op()).then(() => this.setTool('frame')), true, 'check');
+    T.onDoc = upd; upd();
+  },
+  /* ===== 貼圖（表情符號／圖片）===== */
+  tool_sticker(p) {
+    const T = this.T, S = (T.s = this.stkSt || (this.stkSt = { items: [], sel: -1, k: 'emoji', v: '😀', size: 12 })); this.targetsNote(p); let drag = null;
+    const op = () => (S.items.length ? { type: 'sticker', p: { items: S.items.map((x) => Object.assign({}, x)) } } : null), upd = () => { this.livePreview(op); this.drawOv(); };
+    const g = p.createDiv({ cls: 'ffm-ie-emojis' });
+    IE_EMOJIS.forEach((e) => { const c = g.createSpan({ cls: 'ffm-ie-emoji', text: e }); c.onclick = () => { S.k = 'emoji'; S.v = e; add(); }; });
+    const r = this.row(p, _t("Your own text / emoji")), inp = r.createEl('input', { type: 'text', cls: 'ffm-ie-wide' }); inp.placeholder = '🙂'; const ab = r.createEl('button', { text: _t("Add") }); ab.onclick = () => { if (inp.value.trim()) { S.k = 'emoji'; S.v = inp.value.trim(); add(); } };
+    const r2 = this.row(p, _t("Image sticker")), fb = r2.createEl('button', { text: _t("Choose an image…") }), f = r2.createEl('input', { type: 'file' }); f.accept = 'image/*'; f.hide(); fb.onclick = () => f.click();
+    f.onchange = () => { const file = f.files && f.files[0]; if (!file) return; const fr = new FileReader(); fr.onload = async () => { try { const c = await IE.loadSrc(fr.result); let src = fr.result; if (Math.max(c.width, c.height) > 800) src = IE.scaleTo(c, ...IE.fit(c.width, c.height, 800)).toDataURL('image/png'); S.k = 'img'; S.v = src; add(); } catch (e) { new Notice(_t("Cannot read the image")); } }; fr.readAsDataURL(file); };
+    const add = () => { S.items.push({ k: S.k, v: S.v, x: 0.5, y: 0.5, s: S.size / 100, rot: 0, flip: false, op: 1 }); S.sel = S.items.length - 1; this.setTool('sticker'); };
+    const it = S.items[S.sel];
+    if (it) {
+      this.sub(p, _t("Selected sticker"));
+      this.slider(p, _t("Size (% of width)"), 2, 100, 1, it.s * 100, (v) => { it.s = v / 100; S.size = v; upd(); }); this.slider(p, _t("Rotation"), -180, 180, 1, it.rot, (v) => { it.rot = v; upd(); }, '°'); this.slider(p, _t("Opacity"), 5, 100, 1, it.op * 100, (v) => { it.op = v / 100; upd(); });
+      const b2 = this.btns(p); this.btn(b2, _t("Flip"), () => { it.flip = !it.flip; upd(); }, false, 'flip-horizontal'); this.btn(b2, _t("Duplicate"), () => { S.items.push(Object.assign({}, it, { x: Math.min(0.95, it.x + 0.04), y: Math.min(0.95, it.y + 0.04) })); S.sel = S.items.length - 1; this.setTool('sticker'); }, false, 'copy'); this.btn(b2, _t("Delete"), () => { S.items.splice(S.sel, 1); S.sel = S.items.length - 1; this.setTool('sticker'); }, false, 'trash');
+    }
+    const boxOf = (s, W) => { const r = Math.max(8, s.s * W) / 2; return r; };
+    T.drawOv = (x, W, H) => { S.items.forEach((s, i) => { if (i !== S.sel) return; const r = boxOf(s, W); x.save(); x.translate(s.x * W, s.y * H); x.rotate((s.rot * Math.PI) / 180); x.strokeStyle = 'rgba(80,160,255,.95)'; x.setLineDash([6, 4]); x.lineWidth = 1.5; x.strokeRect(-r, -r, r * 2, r * 2); x.restore(); }); };
+    T.ptr = {
+      down: (e, n) => { const W = this.ov.width, H = this.ov.height; let hit = -1; for (let i = S.items.length - 1; i >= 0; i--) { const s = S.items[i], r = boxOf(s, W); if (Math.abs((n[0] - s.x) * W) <= r && Math.abs((n[1] - s.y) * H) <= r) { hit = i; break; } } if (hit < 0) return; S.sel = hit; drag = { dx: S.items[hit].x - n[0], dy: S.items[hit].y - n[1] }; e.preventDefault(); this.wrap.setPointerCapture(e.pointerId); this.drawOv(); },
+      move: (e, n) => { if (!drag) return; const s = S.items[S.sel]; s.x = IE.clamp(n[0] + drag.dx, 0, 1); s.y = IE.clamp(n[1] + drag.dy, 0, 1); upd(); },
+      up: () => { if (drag) { drag = null; this.setTool('sticker'); } },
+    };
+    this.note(p, S.items.length ? _t("Drag a sticker on the image to move it") : _t("Click an emoji to add it, then drag it on the image"));
+    const b = this.btns(p); this.btn(b, _t("Clear all"), () => { S.items = []; S.sel = -1; this.endPreview(); this.setTool('sticker'); });
+    this.btn(b, _t("Convert"), () => { const o = op(); if (!o) { new Notice(_t("Add a sticker first")); return; } this.convert(o).then(() => { S.items = []; S.sel = -1; this.setTool('sticker'); }); }, true, 'check');
+    T.onDoc = upd; if (S.items.length) upd();
+  },
+  /* ===== 圖片資訊與 EXIF ===== */
+  tool_info(p) {
+    const d = this.doc, it = d.item || {}, T = this.T, c = this.shownOf(d); let rows = [];
+    const box = p.createDiv({ cls: 'ffm-ie-infobox' }); const sec = (t) => box.createEl('h4', { text: t });
+    const put = (k, v) => { rows.push([k, v]); const r = box.createDiv({ cls: 'ffm-ie-irow' }); r.createSpan({ cls: 'ffm-ie-ik', text: k }); r.createSpan({ cls: 'ffm-ie-iv', text: String(v) }); return r; };
+    sec(_t("Image"));
+    put(_t("Name"), d.name); put(_t("Location"), it.file ? it.file.path : (it.en ? (it.en.name || it.en.path) + ': ' + (it.rel || '') : ''));
+    put(_t("Format"), String(it.ext || '').toUpperCase());
+    put(_t("Original size"), d.orig.width + ' × ' + d.orig.height + ' px'); if (c !== d.orig && (c.width !== d.orig.width || c.height !== d.orig.height)) put(_t("Current size"), c.width + ' × ' + c.height + ' px');
+    const gg = ieGcd(c.width, c.height) || 1; put(_t("Aspect ratio"), (c.width / gg) + ':' + (c.height / gg) + '  (' + (c.width / c.height).toFixed(3) + ')'); put(_t("Megapixels"), (c.width * c.height / 1e6).toFixed(2) + ' MP');
+    const stat = it.file ? it.file.stat : null; if (stat) { put(_t("File size"), ieFmtBytes(stat.size)); put(_t("Modified"), obsidian.moment(stat.mtime).format('YYYY-MM-DD HH:mm:ss')); put(_t("Created"), obsidian.moment(stat.ctime).format('YYYY-MM-DD HH:mm:ss')); }
+    const pix = IE.ctx(c).getImageData(0, 0, Math.min(c.width, 400), Math.min(c.height, 400)).data; let alpha = false, sr = 0, sg = 0, sb = 0, n = 0; const buckets = new Map();
+    for (let i = 0; i < pix.length; i += 4) { if (pix[i + 3] < 250) alpha = true; sr += pix[i]; sg += pix[i + 1]; sb += pix[i + 2]; n++; const key = (pix[i] >> 5) + ',' + (pix[i + 1] >> 5) + ',' + (pix[i + 2] >> 5); buckets.set(key, (buckets.get(key) || 0) + 1); }
+    put(_t("Transparency"), alpha ? _t("Has transparent pixels") : _t("Opaque")); const avg = [Math.round(sr / n), Math.round(sg / n), Math.round(sb / n)]; put(_t("Average color"), fmtColor('hex', avg));
+    const dom = [...buckets.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k]) => k.split(',').map((x) => Math.min(255, Number(x) * 32 + 16)));
+    const sw = box.createDiv({ cls: 'ffm-ie-swatches' }); dom.forEach((rgb) => { const s = sw.createDiv({ cls: 'ffm-ie-sw' }); s.style.background = 'rgb(' + rgb.join(',') + ')'; s.setAttr('title', fmtColor('hex', rgb)); s.onclick = () => { navigator.clipboard.writeText(fmtColor('hex', rgb)); new Notice(fmtColor('hex', rgb)); }; });
+    const exifBox = box.createDiv(); exifBox.createDiv({ cls: 'ffm-ie-note', text: _t("Reading EXIF…") });
+    (async () => {
+      let buf = null; try { buf = it.file ? await this.app.vault.readBinary(it.file) : await EXT_FS.readBinary(it.en, it.rel); } catch (e) { /* ignore */ }
+      exifBox.empty(); exifBox.createEl('h4', { text: _t("EXIF information") });
+      const ex = buf ? IE.readExif(buf) : null, er = IE.exifRows(ex);
+      if (!er.length) exifBox.createDiv({ cls: 'ffm-ie-note', text: _t("This image has no EXIF data (screenshots, edited and web images usually have none)") });
+      er.forEach(([k, v]) => { rows.push([k, v]); const r = exifBox.createDiv({ cls: 'ffm-ie-irow' }); r.createSpan({ cls: 'ffm-ie-ik', text: k }); const sp = r.createSpan({ cls: 'ffm-ie-iv', text: v }); if (/^https?:/.test(v)) { sp.addClass('is-link'); sp.onclick = () => window.open(v); } });
+      if (buf) { const sz = buf.byteLength; if (!stat) { const r = box.createDiv({ cls: 'ffm-ie-irow' }); r.createSpan({ cls: 'ffm-ie-ik', text: _t("File size") }); r.createSpan({ cls: 'ffm-ie-iv', text: ieFmtBytes(sz) }); rows.push([_t("File size"), ieFmtBytes(sz)]); } }
+      exifBox.createDiv({ cls: 'ffm-ie-note', text: _t("Saving from this editor re-encodes the image, so EXIF data (including GPS) is not kept in the saved file") });
+    })();
+    const b = this.btns(p);
+    this.btn(b, _t("Copy all"), () => { navigator.clipboard.writeText(rows.map(([k, v]) => k + ': ' + v).join('\n')); new Notice(_t("Copied")); }, false, 'copy');
+    T.onDoc = () => this.setTool('info');
   },
 });
 /* ==== [Image editor] END UI ==== */
@@ -26213,7 +30605,9 @@ Object.assign(Pane.prototype, {
       else if (e.key === 'g') { this.qs.sel = 0; this.qsMark(); }
       else if (e.key === 'G') { this.qs.sel = Math.max(0, this.qs.items.length - 1); this.qsMark(); }
     });
-    document.addEventListener('pointerdown', (e) => { if (!wrap.contains(e.target)) { pop.style.display = 'none'; help.style.display = 'none'; } }, true);
+    // 全域監聽：視圖關掉（搜尋框已經不在畫面上）之後，在下一次點擊時自己移除，不會一直留著
+    const onDocDown = (e) => { if (!wrap.isConnected) { document.removeEventListener('pointerdown', onDocDown, true); return; } if (!wrap.contains(e.target)) { pop.style.display = 'none'; help.style.display = 'none'; } };
+    document.addEventListener('pointerdown', onDocDown, true);
     this.el.insertBefore(wrap, this.el.firstChild);
   },
   emptyKeep() { [...this.el.childNodes].forEach((n) => { if (n !== this.searchWrap) n.remove(); }); },
@@ -26239,7 +30633,7 @@ Object.assign(Pane.prototype, {
       if (!(folder instanceof TFolder)) return { items: [], mode: 'path', note: _t("No such folder") };
       const items = (folder.children || []).filter((c) => !/^\./.test(c.name) && (this.plugin.settings.showExcluded || !this.plugin.isExcluded(c.path)))
         .map((c) => ({ f: c, s: qsFuzzy(c.name, leaf) })).filter((x) => x.s >= 0)
-        .sort((a, b) => (a.f instanceof TFolder === b.f instanceof TFolder ? b.s - a.s || a.f.name.localeCompare(b.f.name, undefined, { numeric: true }) : a.f instanceof TFolder ? -1 : 1)).slice(0, QS_MAX).map((x) => x.f);
+        .sort((a, b) => (a.f instanceof TFolder === b.f instanceof TFolder ? b.s - a.s || collate(a.f.name, b.f.name, { numeric: true }) : a.f instanceof TFolder ? -1 : 1)).slice(0, QS_MAX).map((x) => x.f);
       return { items, mode: 'path', dir };
     }
     if (m && m[1] === '//') {
@@ -26953,6 +31347,2293 @@ function buildKeySettings(tab) {
   };
 })();
 
+/* ======================= 影片編輯（需要 ffmpeg） ======================= */
+const VE_EXT = ['mp4', 'mkv', 'mov', 'avi', 'webm', 'm4v', 'flv', 'wmv', 'ogv'];
+const veIsVideo = (it) => !!(it && it.file && VE_EXT.includes(String(it.ext || it.file.extension || '').toLowerCase()));
+const veParseTime = (v) => {
+  v = String(v === undefined || v === null ? '' : v).trim();
+  if (!v) return null;
+  if (/^\d+(\.\d+)?$/.test(v)) return parseFloat(v);
+  const p = v.split(':').map(Number);
+  if (p.length > 3 || p.some((x) => isNaN(x))) return NaN;
+  return p.reduce((a, x) => a * 60 + x, 0);
+};
+const veFmtTime = (s) => {
+  s = Math.max(0, Number(s) || 0);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+  return (h ? String(h).padStart(2, '0') + ':' : '') + String(m).padStart(2, '0') + ':' + (x < 10 ? '0' : '') + x.toFixed(2).replace(/\.?0+$/, '');
+};
+const veEsc = (p) => String(p).replace(/\\/g, '/').replace(/:/g, '\\:');
+const veEven = (n) => Math.max(2, Math.round(Number(n) / 2) * 2);
+const VE_POS = { tl: ['{m}', '{m}'], tc: ['({W}-{tw})/2', '{m}'], tr: ['{W}-{tw}-{m}', '{m}'], ml: ['{m}', '({H}-{th})/2'], c: ['({W}-{tw})/2', '({H}-{th})/2'], mr: ['{W}-{tw}-{m}', '({H}-{th})/2'], bl: ['{m}', '{H}-{th}-{m}'], bc: ['({W}-{tw})/2', '{H}-{th}-{m}'], br: ['{W}-{tw}-{m}', '{H}-{th}-{m}'] };
+// W、H：畫面寬高；tw、th：要放上去的物件（文字或浮水印）的寬高（皆為 ffmpeg 運算式）
+const vePosExpr = (pos, m, tw, th, W, H) => {
+  const map = { m, tw, th, W, H }, f = (s) => s.replace(/\{(m|tw|th|W|H)\}/g, (a, k) => map[k]);
+  const [x, y] = VE_POS[pos] || VE_POS.br;
+  return [f(x), f(y)];
+};
+const VE_DEFAULTS = () => ({
+  start: '', end: '', fast: false, rotate: 0, flipH: false, flipV: false,
+  scaleMode: 'none', preset: '720', percent: 50, w: '', h: '', fit: 'pad',
+  cropOn: false, cx: 0, cy: 0, cw: '', ch: '',
+  brightness: 0, contrast: 1, saturation: 1, gamma: 1, filter: 'none', filterAmt: 5,
+  removeAudio: false, volDb: 0, fadeIn: 0, fadeOut: 0, speed: 1,
+  subFile: '', subMode: 'burn', textOn: false, text: '', textSize: 36, textColor: '#ffffff', textBox: true, textPos: 'bc', textFrom: '', textTo: '', textMargin: 24,
+  wmFile: '', wmPos: 'br', wmScale: 15, wmOpacity: 80, wmMargin: 16,
+  fmt: 'mp4', vcodec: 'auto', acodec: 'auto', crf: 23, preset2: 'medium', vbr: '', abr: 128, fps: '', targetMB: '',
+  outDir: 'same', outFolder: '', suffix: '_edit',
+  merge: [], splitMode: 'times', splitTimes: '', splitN: 2, splitEvery: 60, splitCopy: true, extFmt: 'mp3', extBr: 192
+});
+// 影片輸出尺寸（裁切 → 縮放 → 旋轉之後），用來算浮水印大小與畫面資訊
+function veOutSize(c, info) {
+  let w = info.w || 0, h = info.h || 0;
+  if (!w || !h) return { w: 0, h: 0 };
+  if (c.cropOn && Number(c.cw) > 0 && Number(c.ch) > 0) { w = Math.min(w, Number(c.cw)); h = Math.min(h, Number(c.ch)); }
+  if (c.scaleMode === 'percent') { const f = Number(c.percent) / 100 || 1; w = veEven(w * f); h = veEven(h * f); }
+  else if (c.scaleMode === 'preset') { const th = Number(c.preset); const nw = veEven(w * th / h); h = th; w = nw; }
+  else if (c.scaleMode === 'custom') {
+    const cw = Number(c.w) || 0, ch = Number(c.h) || 0;
+    if (cw && ch) { w = veEven(cw); h = veEven(ch); } else if (cw) { h = veEven(h * cw / w); w = veEven(cw); } else if (ch) { w = veEven(w * ch / h); h = veEven(ch); }
+  }
+  if (c.rotate === 90 || c.rotate === 270) [w, h] = [h, w];
+  return { w, h };
+}
+// 是否有需要重新編碼的處理
+function veHasFilters(c, info) {
+  return !!(c.cropOn || c.scaleMode !== 'none' || c.rotate || c.flipH || c.flipV || c.brightness || c.contrast !== 1 || c.saturation !== 1 || c.gamma !== 1 || c.filter !== 'none'
+    || c.speed !== 1 || c.subFile || (c.textOn && c.text) || c.wmFile || c.fps || c.volDb || c.fadeIn || c.fadeOut || (c.removeAudio && info.hasAudio) || c.fmt === 'gif');
+}
+// 組出 ffmpeg 參數（純函式，不碰 Obsidian，方便測試）。io = { src, out, wm, sub, font, textFile }
+function veBuild(c, info, io) {
+  const start = veParseTime(c.start), end = veParseTime(c.end);
+  if (Number.isNaN(start) || Number.isNaN(end)) throw new Error('time');
+  const dur = info.dur || 0;
+  const s0 = start || 0, e0 = end !== null && end !== undefined ? end : dur;
+  if (dur && (s0 >= dur || e0 > dur + 0.5)) throw new Error('range');
+  if (e0 && e0 <= s0) throw new Error('range');
+  const trimOn = (start !== null && start > 0) || (end !== null && end !== undefined && dur && end < dur - 0.01);
+  const segDur = e0 ? e0 - s0 : 0;
+  const speed = Math.min(8, Math.max(0.25, Number(c.speed) || 1)), outDur = segDur ? segDur / speed : 0;
+  const filtersOn = veHasFilters(c, info);
+  const args = ['-hide_banner', '-n', '-progress', 'pipe:1', '-nostats'];
+  const gif = c.fmt === 'gif';
+  const burn = !!(c.subFile && c.subMode === 'burn' && io.sub), soft = !!(c.subFile && c.subMode === 'embed' && io.sub);
+  const inputTrim = trimOn && !burn;
+  // 快速剪裁：只有時間範圍，不重新編碼
+  if (c.fast && !filtersOn && c.vcodec === 'auto' && c.acodec === 'auto' && !gif) {
+    if (trimOn) { args.push('-ss', String(s0)); }
+    args.push('-i', io.src);
+    if (trimOn && segDur) args.push('-t', String(segDur));
+    args.push('-map', '0:v:0?', '-map', '0:a:0?', '-c', 'copy', '-avoid_negative_ts', 'make_zero');
+    if (c.fmt === 'mp4' || c.fmt === 'mov') args.push('-movflags', '+faststart');
+    args.push(io.out);
+    return { args, dur: segDur || dur, copy: true };
+  }
+  if (inputTrim) args.push('-ss', String(s0));
+  args.push('-i', io.src);
+  if (inputTrim && segDur) args.push('-t', String(segDur));
+  let idx = 1, wmIdx = -1, subIdx = -1;
+  if (c.wmFile && io.wm) { args.push('-i', io.wm); wmIdx = idx++; }
+  if (soft) { args.push('-i', io.sub); subIdx = idx++; }
+  const out = veOutSize(c, info);
+  // ---- 影像濾鏡 ----
+  const v = [];
+  if (burn) v.push(`subtitles='${veEsc(io.sub)}'`);
+  if (trimOn && burn) v.push(`trim=start=${s0}${segDur ? ':end=' + e0 : ''}`, 'setpts=PTS-STARTPTS');
+  if (c.cropOn && Number(c.cw) > 0 && Number(c.ch) > 0) v.push(`crop=${Math.round(c.cw)}:${Math.round(c.ch)}:${Math.round(c.cx) || 0}:${Math.round(c.cy) || 0}`);
+  if (c.scaleMode === 'percent') { const f = Number(c.percent) / 100; v.push(`scale=trunc(iw*${f}/2)*2:trunc(ih*${f}/2)*2`); }
+  else if (c.scaleMode === 'preset') v.push(`scale=-2:${Number(c.preset)}`);
+  else if (c.scaleMode === 'custom') {
+    const cw = Number(c.w) || 0, ch = Number(c.h) || 0;
+    if (cw && ch) {
+      const W = veEven(cw), H = veEven(ch);
+      if (c.fit === 'stretch') v.push(`scale=${W}:${H}`);
+      else if (c.fit === 'crop') v.push(`scale=${W}:${H}:force_original_aspect_ratio=increase`, `crop=${W}:${H}`);
+      else v.push(`scale=${W}:${H}:force_original_aspect_ratio=decrease`, `pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2`);
+    } else if (cw) v.push(`scale=${veEven(cw)}:-2`);
+    else if (ch) v.push(`scale=-2:${veEven(ch)}`);
+  }
+  if (c.rotate === 90) v.push('transpose=1'); else if (c.rotate === 180) v.push('hflip', 'vflip'); else if (c.rotate === 270) v.push('transpose=2');
+  if (c.flipH) v.push('hflip'); if (c.flipV) v.push('vflip');
+  if (c.brightness || c.contrast !== 1 || c.saturation !== 1 || c.gamma !== 1) v.push(`eq=brightness=${c.brightness}:contrast=${c.contrast}:saturation=${c.saturation}:gamma=${c.gamma}`);
+  const amt = Number(c.filterAmt) || 5;
+  const FX = {
+    gray: 'hue=s=0', sepia: 'colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131', blur: `gblur=sigma=${amt}`, sharpen: `unsharp=5:5:${(amt / 3).toFixed(2)}`,
+    vignette: 'vignette', negative: 'negate', denoise: 'hqdn3d', warm: 'colorbalance=rs=.15:bs=-.15', cool: 'colorbalance=rs=-.15:bs=.15', vivid: 'eq=saturation=1.5:contrast=1.1'
+  };
+  if (FX[c.filter]) v.push(FX[c.filter]);
+  if (speed !== 1) v.push(`setpts=PTS/${speed}`);
+  if (c.textOn && c.text && io.textFile) {
+    const fs2 = Math.max(8, Number(c.textSize) || 36), [x, y] = vePosExpr(c.textPos, Number(c.textMargin) || 24, 'text_w', 'text_h', 'w', 'h');
+    let d = `drawtext=textfile='${veEsc(io.textFile)}':expansion=none:fontsize=${fs2}:fontcolor=${c.textColor || '#ffffff'}:x=${x}:y=${y}`;
+    if (io.font) d += `:fontfile='${veEsc(io.font)}'`;
+    if (c.textBox) d += ':box=1:boxcolor=black@0.5:boxborderw=10';
+    const a = veParseTime(c.textFrom), b = veParseTime(c.textTo);
+    if (a !== null && !Number.isNaN(a) || b !== null && !Number.isNaN(b)) d += `:enable='between(t,${a || 0},${b !== null && !Number.isNaN(b) ? b : 999999})'`;
+    v.push(d);
+  }
+  if (c.fps && Number(c.fps) > 0 && !gif) v.push(`fps=${Number(c.fps)}`);
+  const fc = [];
+  let vLabel = '0:v:0';
+  if (gif) {
+    const gw = out.w ? Math.min(out.w, 480) : 480;
+    v.push(`fps=${Number(c.fps) > 0 ? Number(c.fps) : 12}`, `scale=${out.w && out.w <= 480 ? out.w : gw}:-2:flags=lanczos`);
+  }
+  if (v.length) { fc.push(`[0:v:0]${v.join(',')}[v0]`); vLabel = '[v0]'; } else vLabel = '0:v:0';
+  if (wmIdx > 0) {
+    const ww = Math.max(8, Math.round((out.w || info.w || 640) * (Number(c.wmScale) || 15) / 100));
+    const [x, y] = vePosExpr(c.wmPos, Number(c.wmMargin) || 0, 'w', 'h', 'W', 'H');
+    fc.push(`[${wmIdx}:v]scale=${ww}:-1,format=rgba,colorchannelmixer=aa=${((Number(c.wmOpacity) || 100) / 100).toFixed(2)}[wm]`);
+    fc.push(`${vLabel.startsWith('[') ? vLabel : '[' + vLabel + ']'}[wm]overlay=${x}:${y}[v1]`);
+    vLabel = '[v1]';
+  }
+  if (gif) {
+    fc.push(`${vLabel.startsWith('[') ? vLabel : '[' + vLabel + ']'}split[g0][g1]`, '[g0]palettegen[gp]', '[g1][gp]paletteuse[vg]');
+    vLabel = '[vg]';
+  }
+  // ---- 音訊濾鏡 ----
+  const keepAudio = info.hasAudio && !c.removeAudio && !gif;
+  const a = [];
+  if (keepAudio) {
+    if (trimOn && burn) a.push(`atrim=start=${s0}${segDur ? ':end=' + e0 : ''}`, 'asetpts=PTS-STARTPTS');
+    if (c.volDb) a.push(`volume=${c.volDb}dB`);
+    if (speed !== 1) { let f = speed; const parts = []; while (f > 2) { parts.push(2); f /= 2; } while (f < 0.5) { parts.push(0.5); f /= 0.5; } parts.push(f); parts.forEach((x) => a.push(`atempo=${Number(x.toFixed(4))}`)); }
+    if (Number(c.fadeIn) > 0) a.push(`afade=t=in:st=0:d=${c.fadeIn}`);
+    if (Number(c.fadeOut) > 0 && outDur) a.push(`afade=t=out:st=${Math.max(0, outDur - c.fadeOut).toFixed(2)}:d=${c.fadeOut}`);
+  }
+  let aLabel = '0:a:0';
+  if (a.length) { fc.push(`[0:a:0]${a.join(',')}[a0]`); aLabel = '[a0]'; }
+  const usesFc = fc.length > 0;
+  if (usesFc) args.push('-filter_complex', fc.join(';'));
+  args.push('-map', usesFc && vLabel.startsWith('[') ? vLabel : '0:v:0?');
+  if (keepAudio) args.push('-map', aLabel.startsWith('[') ? aLabel : '0:a:0?');
+  if (soft) args.push('-map', `${subIdx}:0`);
+  // ---- 編碼 ----
+  if (gif) { args.push('-loop', '0'); }
+  else {
+    let vc = c.vcodec;
+    if (vc === 'auto') vc = c.fmt === 'webm' ? 'vp9' : 'h264';
+    if (c.fmt === 'webm' && vc !== 'vp9') vc = 'vp9';
+    const vlib = { h264: 'libx264', h265: 'libx265', vp9: 'libvpx-vp9', copy: 'copy' }[vc] || 'libx264';
+    args.push('-c:v', vlib);
+    if (vc !== 'copy') {
+      let vb = Number(c.vbr) > 0 ? Number(c.vbr) : 0;
+      if (!vb && Number(c.targetMB) > 0 && outDur) vb = Math.max(100, Math.floor((Number(c.targetMB) * 8192) / outDur - (keepAudio ? Number(c.abr) || 128 : 0)));
+      if (vb) args.push('-b:v', vb + 'k'); else if (vc === 'vp9') args.push('-crf', String(c.crf), '-b:v', '0'); else args.push('-crf', String(c.crf));
+      if (vc === 'h264' || vc === 'h265') args.push('-preset', c.preset2 || 'medium', '-pix_fmt', 'yuv420p');
+      if (vc === 'h265') args.push('-tag:v', 'hvc1');
+      if (vc === 'vp9') args.push('-row-mt', '1');
+      if (c.fps && Number(c.fps) > 0 && !v.some((x) => x.startsWith('fps='))) args.push('-r', String(Number(c.fps)));
+    }
+    if (keepAudio) {
+      let ac = c.acodec;
+      if (ac === 'auto') ac = c.fmt === 'webm' ? 'opus' : c.fmt === 'avi' ? 'mp3' : 'aac';
+      if (c.fmt === 'webm' && !['opus'].includes(ac)) ac = 'opus';
+      const alib = { aac: 'aac', mp3: 'libmp3lame', opus: 'libopus', copy: 'copy' }[ac] || 'aac';
+      args.push('-c:a', alib);
+      if (ac !== 'copy') args.push('-b:a', (Number(c.abr) || 128) + 'k');
+    }
+    if (soft) args.push('-c:s', c.fmt === 'mkv' ? 'srt' : c.fmt === 'webm' ? 'webvtt' : 'mov_text');
+    if (c.fmt === 'mp4' || c.fmt === 'mov') args.push('-movflags', '+faststart');
+  }
+  args.push(io.out);
+  return { args, dur: outDur || segDur || dur, copy: false };
+}
+// 合併：以第一支影片的尺寸、幀率為準，其餘縮放補黑邊後串接
+function veBuildMerge(c, infos, srcs, out) {
+  const n = srcs.length, W = veEven(infos[0].w || 1280), H = veEven(infos[0].h || 720), F = Math.round(infos[0].fps || 30) || 30;
+  const allAudio = infos.every((i) => i.hasAudio);
+  const args = ['-hide_banner', '-n', '-progress', 'pipe:1', '-nostats'];
+  srcs.forEach((s) => args.push('-i', s));
+  const fc = [];
+  let cat = '';
+  for (let i = 0; i < n; i++) {
+    fc.push(`[${i}:v:0]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${F},format=yuv420p[mv${i}]`);
+    if (allAudio) fc.push(`[${i}:a:0]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[ma${i}]`);
+    cat += allAudio ? `[mv${i}][ma${i}]` : `[mv${i}]`;
+  }
+  fc.push(`${cat}concat=n=${n}:v=1:a=${allAudio ? 1 : 0}[mvo]${allAudio ? '[mao]' : ''}`);
+  args.push('-filter_complex', fc.join(';'), '-map', '[mvo]');
+  if (allAudio) args.push('-map', '[mao]');
+  const vc = c.fmt === 'webm' ? 'libvpx-vp9' : c.vcodec === 'h265' ? 'libx265' : 'libx264';
+  args.push('-c:v', vc);
+  if (vc === 'libvpx-vp9') args.push('-crf', String(c.crf), '-b:v', '0'); else args.push('-crf', String(c.crf), '-preset', c.preset2 || 'medium', '-pix_fmt', 'yuv420p');
+  if (allAudio) args.push('-c:a', c.fmt === 'webm' ? 'libopus' : 'aac', '-b:a', (Number(c.abr) || 128) + 'k');
+  if (c.fmt === 'mp4' || c.fmt === 'mov') args.push('-movflags', '+faststart');
+  args.push(out);
+  return { args, dur: infos.reduce((a, i) => a + (i.dur || 0), 0), allAudio };
+}
+function veBuildAudio(c, info, io, ext) {
+  const start = veParseTime(c.start), end = veParseTime(c.end);
+  const args = ['-hide_banner', '-n', '-progress', 'pipe:1', '-nostats'];
+  if (start) args.push('-ss', String(start));
+  args.push('-i', io.src);
+  const e0 = end !== null && end !== undefined && !Number.isNaN(end) ? end : info.dur;
+  const seg = e0 ? e0 - (start || 0) : 0;
+  if (seg > 0 && (end || start)) args.push('-t', String(seg));
+  args.push('-vn');
+  const af = [];
+  if (c.volDb) af.push(`volume=${c.volDb}dB`);
+  if (af.length) args.push('-af', af.join(','));
+  const codec = { mp3: ['libmp3lame'], m4a: ['aac'], aac: ['aac'], wav: ['pcm_s16le'], flac: ['flac'], ogg: ['libvorbis'], opus: ['libopus'] }[ext] || ['aac'];
+  args.push('-c:a', codec[0]);
+  if (!['wav', 'flac'].includes(ext)) args.push('-b:a', (Number(c.extBr) || 192) + 'k');
+  args.push(io.out);
+  return { args, dur: seg || info.dur };
+}
+function veProbe(ff, file) {
+  return new Promise((resolve, reject) => {
+    const cp = require('child_process');
+    let err = '';
+    const pr = cp.spawn(ff, ['-hide_banner', '-i', file], { windowsHide: true });
+    pr.stderr.on('data', (d) => { err += d.toString(); });
+    pr.on('error', reject);
+    pr.on('close', () => {
+      const d = err.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/), vs = err.match(/Stream #\d+:\d+[^\n]*Video:[^\n]*?,\s*(\d{2,5})x(\d{2,5})/), fp = err.match(/(\d+(?:\.\d+)?)\s*fps/);
+      resolve({
+        dur: d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0, w: vs ? Number(vs[1]) : 0, h: vs ? Number(vs[2]) : 0, fps: fp ? Number(fp[1]) : 0,
+        hasAudio: /Stream #\d+:\d+[^\n]*Audio:/.test(err), hasVideo: !!vs, raw: err
+      });
+    });
+  });
+}
+function veRun(ff, args, total, onProg, holder) {
+  return new Promise((resolve, reject) => {
+    const cp = require('child_process');
+    let tail = '', buf = '';
+    const pr = cp.spawn(ff, args, { windowsHide: true });
+    holder.proc = pr;
+    pr.stdout.on('data', (d) => {
+      buf += d.toString();
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        const m = line.match(/^out_time_(?:us|ms)=(\d+)/);
+        if (m && total > 0) onProg(Math.min(1, Number(m[1]) / 1e6 / total));
+      }
+    });
+    pr.stderr.on('data', (d) => { tail = (tail + d.toString()).slice(-3000); });
+    pr.on('error', (e) => reject(e));
+    pr.on('close', (code) => { holder.proc = null; if (holder.cancelled) reject(new Error('cancelled')); else if (code === 0) resolve(); else reject(new Error(tail.trim().split('\n').slice(-6).join('\n') || ('ffmpeg exit ' + code))); });
+  });
+}
+
+class VeFilePick extends obsidian.FuzzySuggestModal {
+  constructor(app, files, ph, cb) { super(app); this.files = files; this.cb = cb; this.setPlaceholder(ph || ''); }
+  getItems() { return this.files; }
+  getItemText(f) { return f.path; }
+  onChooseItem(f) { this.cb(f); }
+}
+
+class VideoEditorModal extends Modal {
+  constructor(app, plugin, item, done) {
+    super(app);
+    this.plugin = plugin; this.item = item; this.file = item.file; this.done = done;
+    this.c = Object.assign(VE_DEFAULTS(), plugin.veSaved());
+    this.tab = 'basic'; this.info = null; this.holder = {}; this.running = false;
+    this.prevLen = 10; this.convKey = null; this.prevUrl = '';
+  }
+  abs(f) { return nodePath.join(this.plugin.basePath(), f.path); }
+  onOpen() {
+    const el = this.contentEl, p = this.plugin;
+    this.modalEl.addClass('ffm-ve-modal');
+    this.titleEl.setText(_t("Edit video: {0}", this.file.name));
+    this.ff = p.ffmpegPath();
+    if (!this.ff) { this.renderNoFfmpeg(el); return; }
+    this.infoEl = el.createDiv({ cls: 'setting-item-description ffm-ve-info', text: _t("Reading the video…") });
+    this.videoEl = el.createEl('video', { cls: 'ffm-ve-video' }); this.videoEl.controls = true; this.videoEl.preload = 'metadata';
+    this.videoEl.src = this.app.vault.getResourcePath(this.file);
+    this.videoEl.addEventListener('error', () => { this.videoEl.addClass('is-error'); this.infoEl.setText(this.infoLine() + '  ' + _t("(this format cannot be previewed here, but it can still be edited)")); });
+    this.tabsEl = el.createDiv({ cls: 'ffm-ve-tabs' });
+    this.bodyEl = el.createDiv({ cls: 'ffm-ve-body' });
+    this.sumEl = el.createDiv({ cls: 'setting-item-description ffm-ve-sum' });
+    this.convNote = el.createDiv({ cls: 'setting-item-description ffm-ve-conv' });
+    this.prevBox = el.createDiv({ cls: 'ffm-ve-prev' }); this.prevBox.hide();
+    this.prevBox.createDiv({ cls: 'ffm-ve-prev-title', text: _t("Preview of the converted result") });
+    this.prevVideo = this.prevBox.createEl('video', { cls: 'ffm-ve-video' }); this.prevVideo.controls = true;
+    new Setting(el).setName(_t("Preview length (seconds)")).setDesc(_t("0 = the whole range. Only the preview is limited; the export uses the full range"))
+      .addText((t) => t.setValue(String(this.prevLen)).onChange((v) => { this.prevLen = Math.max(0, Number(v) || 0); }));
+    this.errEl = el.createDiv({ cls: 'ffm-problem' });
+    this.progWrap = el.createDiv({ cls: 'ffm-ve-prog' }); this.progBar = this.progWrap.createDiv({ cls: 'ffm-ve-prog-bar' }); this.progTxt = this.progWrap.createSpan({ cls: 'ffm-ve-prog-txt' });
+    this.progWrap.hide();
+    this.btnRow = new Setting(el)
+      .addButton((b) => b.setButtonText(_t("Show command")).onClick(() => this.showCommand()))
+      .addButton((b) => { this.cancelBtn = b; b.setButtonText(_t("Close")).onClick(() => this.onCancel()); })
+      .addButton((b) => { this.convBtn = b; b.setButtonText(_t("Convert and preview")).onClick(() => this.convertPreview()); })
+      .addButton((b) => { this.runBtn = b; b.setButtonText(_t("Export")).setCta().onClick(() => this.exportMain()); });
+    this.renderTabs();
+    veProbe(this.ff, this.abs(this.file)).then((i) => {
+      this.info = i;
+      if (!i.hasVideo) { this.infoEl.setText(_t("ffmpeg could not read this file as a video")); }
+      else this.infoEl.setText(this.infoLine());
+      this.renderBody(); this.refreshSummary();
+    }).catch((e) => { this.infoEl.setText(_t("Could not start ffmpeg: ") + e.message); });
+    this.info = { dur: 0, w: 0, h: 0, fps: 0, hasAudio: true, hasVideo: true };
+    this.renderBody(); this.refreshSummary();
+  }
+  infoLine() { const i = this.info; return i && i.w ? `${i.w}×${i.h}  ·  ${veFmtTime(i.dur)}  ·  ${i.fps ? i.fps + ' fps  ·  ' : ''}${i.hasAudio ? _t("with audio") : _t("no audio")}` : ''; }
+  renderNoFfmpeg(el) {
+    el.createEl('p', { text: _t("Video editing needs ffmpeg, but it was not found on this computer.") });
+    el.createEl('p', { cls: 'setting-item-description', text: _t("Install ffmpeg (https://ffmpeg.org), then set its path in the plugin settings → Attachment manager. If it is in your PATH, leaving the path empty is enough.") });
+    if (!HAS_NODE || !Platform.isDesktop) el.createEl('p', { cls: 'setting-item-description', text: _t("Video editing is only available on desktop.") });
+    new Setting(el).addButton((b) => b.setButtonText(_t("Choose ffmpeg file…")).onClick(async () => {
+      const path = await this.plugin.pickFfmpeg();
+      if (path) { this.close(); new VideoEditorModal(this.app, this.plugin, this.item, this.done).open(); }
+    })).addButton((b) => b.setButtonText(_t("Close")).onClick(() => this.close()));
+  }
+  renderTabs() {
+    const T = [['basic', "Basics"], ['size', "Size"], ['file', "File"], ['picture', "Picture"], ['audio', "Audio"], ['speed', "Playback"], ['text', "Text"], ['export', "Export"]];
+    this.tabsEl.empty();
+    T.forEach(([k, l]) => { const b = this.tabsEl.createEl('button', { cls: 'ffm-ve-tab' + (this.tab === k ? ' is-on' : ''), text: _t(l) }); b.onclick = () => { this.tab = k; this.renderTabs(); this.renderBody(); }; });
+  }
+  upd() { this.refreshSummary(); }
+  renderBody() {
+    const host = this.bodyEl, c = this.c, S = (n, d) => new Setting(host).setName(n).setDesc(d || '');
+    host.empty();
+    const txt = (name, desc, key, o) => S(name, desc).addText((t) => { if (o && o.ref) this[o.ref] = t; t.setPlaceholder((o && o.ph) || '').setValue(String(c[key] === undefined ? '' : c[key])).onChange((v) => { c[key] = o && o.num ? (v === '' ? '' : Number(v)) : v; this.upd(); }); });
+    const tog = (name, desc, key, redraw) => S(name, desc).addToggle((t) => t.setValue(!!c[key]).onChange((v) => { c[key] = v; if (redraw) this.renderBody(); this.upd(); }));
+    const dd = (name, desc, key, opts, redraw, num) => S(name, desc).addDropdown((d) => { opts.forEach(([v, l]) => d.addOption(String(v), _t(l))); d.setValue(String(c[key])); d.onChange((v) => { c[key] = num ? Number(v) : v; if (redraw) this.renderBody(); this.upd(); }); });
+    const sl = (name, desc, key, mn, mx, st) => S(name, desc).addSlider((s) => s.setLimits(mn, mx, st).setValue(Number(c[key])).setDynamicTooltip().onChange((v) => { c[key] = v; this.upd(); }));
+    const btn = (name, desc, label, fn) => S(name, desc).addButton((b) => b.setButtonText(_t(label)).onClick(fn));
+    const pick = (key, exts, ph) => {
+      const files = this.app.vault.getFiles().filter((f) => exts.includes(f.extension.toLowerCase()));
+      new VeFilePick(this.app, files, ph, (f) => { c[key] = f.path; this.renderBody(); this.upd(); }).open();
+    };
+    const fileRow = (name, desc, key, exts, ph) => S(name, desc).addText((t) => { t.setValue(c[key] || '').setDisabled(true); }).addButton((b) => b.setButtonText(_t("Choose…")).onClick(() => pick(key, exts, ph)))
+      .addExtraButton((b) => b.setIcon('x').setTooltip(_t("Clear")).onClick(() => { c[key] = ''; this.renderBody(); this.upd(); }));
+    const sub = (t) => { const st = new Setting(host).setName(t).setHeading(); st.settingEl.addClass('ffm-subhead'); };
+    switch (this.tab) {
+      case 'basic': {
+        sub(_t("Trim"));
+        txt(_t("Start"), _t("Seconds or mm:ss. Empty = from the beginning"), 'start', { ref: 'startTxt', ph: '00:00' });
+        txt(_t("End"), _t("Empty = to the end"), 'end', { ref: 'endTxt', ph: this.info && this.info.dur ? veFmtTime(this.info.dur) : '' });
+        S(_t("Use the player position"), _t("Play or pause the video above, then press a button to copy its current time"))
+          .addButton((b) => b.setButtonText(_t("Set start")).onClick(() => { c.start = veFmtTime(this.videoEl.currentTime); this.startTxt.setValue(c.start); this.upd(); }))
+          .addButton((b) => b.setButtonText(_t("Set end")).onClick(() => { c.end = veFmtTime(this.videoEl.currentTime); this.endTxt.setValue(c.end); this.upd(); }));
+        tog(_t("Fast cut (no re-encoding)"), _t("Very fast and lossless, but cuts land on keyframes. Only used when nothing else in the other tabs needs re-encoding"), 'fast');
+        sub(_t("Rotate and flip"));
+        dd(_t("Rotate"), '', 'rotate', [[0, "None"], [90, "90° clockwise"], [180, "180°"], [270, "90° counter-clockwise"]], false, true);
+        tog(_t("Flip horizontally"), '', 'flipH'); tog(_t("Flip vertically"), '', 'flipV');
+        sub(_t("Split"));
+        dd(_t("Split by"), '', 'splitMode', [['times', "Times (cut points)"], ['every', "Every N seconds"], ['parts', "N equal parts"]], true);
+        if (c.splitMode === 'times') txt(_t("Cut points"), _t("Times separated by commas, e.g. 01:30, 04:10"), 'splitTimes');
+        else if (c.splitMode === 'every') txt(_t("Seconds per part"), '', 'splitEvery', { num: true });
+        else txt(_t("Number of parts"), '', 'splitN', { num: true });
+        tog(_t("Fast split (no re-encoding)"), _t("Cuts land on keyframes. Turn off for exact cuts (slower)"), 'splitCopy');
+        btn(_t("Split now"), _t("Saves each part as its own file next to the original"), "Split", () => this.runSplit());
+        sub(_t("Merge"));
+        const list = host.createDiv({ cls: 'ffm-ve-merge' });
+        const drawMerge = () => {
+          list.empty();
+          list.createDiv({ cls: 'setting-item-description', text: '1. ' + this.file.name + '  ' + _t("(this video)") });
+          c.merge.forEach((pth, i) => {
+            const r = list.createDiv({ cls: 'ffm-ve-merge-row' });
+            r.createSpan({ text: (i + 2) + '. ' + pth });
+            const up = r.createEl('button', { cls: 'ffm-x', text: '↑' }); up.disabled = i === 0; up.onclick = () => { [c.merge[i - 1], c.merge[i]] = [c.merge[i], c.merge[i - 1]]; drawMerge(); };
+            const dn = r.createEl('button', { cls: 'ffm-x', text: '↓' }); dn.disabled = i === c.merge.length - 1; dn.onclick = () => { [c.merge[i + 1], c.merge[i]] = [c.merge[i], c.merge[i + 1]]; drawMerge(); };
+            const rm = r.createEl('button', { cls: 'ffm-x', text: '✕' }); rm.onclick = () => { c.merge.splice(i, 1); drawMerge(); };
+          });
+        };
+        drawMerge();
+        S(_t("Videos to append"), _t("They follow this video in the listed order. The first video decides the size and frame rate. Uses the quality set in the Export tab"))
+          .addButton((b) => b.setButtonText(_t("Add video…")).onClick(() => {
+            const files = this.app.vault.getFiles().filter((f) => VE_EXT.includes(f.extension.toLowerCase()) && f.path !== this.file.path);
+            new VeFilePick(this.app, files, _t("Choose a video"), (f) => { c.merge.push(f.path); drawMerge(); }).open();
+          }))
+          .addButton((b) => b.setButtonText(_t("Merge now")).setCta().onClick(() => this.runMerge()));
+        break;
+      }
+      case 'size': {
+        sub(_t("Resolution"));
+        dd(_t("Scale"), '', 'scaleMode', [['none', "Keep the original size"], ['preset', "Preset height"], ['percent', "Percent"], ['custom', "Custom width / height"]], true);
+        if (c.scaleMode === 'preset') dd(_t("Height"), _t("The width follows the picture's aspect ratio"), 'preset', [['480', '480p'], ['720', '720p'], ['1080', '1080p'], ['1440', '1440p (2K)'], ['2160', '2160p (4K)']]);
+        if (c.scaleMode === 'percent') sl(_t("Percent"), '', 'percent', 10, 200, 5);
+        if (c.scaleMode === 'custom') {
+          txt(_t("Width (px)"), _t("Leave one empty to follow the aspect ratio"), 'w', { num: true });
+          txt(_t("Height (px)"), '', 'h', { num: true });
+          dd(_t("When the ratio differs"), '', 'fit', [['pad', "Fit inside (add black bars)"], ['crop', "Fill (crop the overflow)"], ['stretch', "Stretch"]]);
+        }
+        sub(_t("Crop"));
+        tog(_t("Crop the picture"), this.info && this.info.w ? _t("Original size: {0}×{1}", this.info.w, this.info.h) : '', 'cropOn', true);
+        if (c.cropOn) {
+          txt(_t("Width"), '', 'cw', { num: true, ph: this.info && this.info.w ? String(this.info.w) : '' }); txt(_t("Height"), '', 'ch', { num: true, ph: this.info && this.info.h ? String(this.info.h) : '' });
+          txt(_t("Left offset (X)"), '', 'cx', { num: true }); txt(_t("Top offset (Y)"), '', 'cy', { num: true });
+        }
+        break;
+      }
+      case 'file': {
+        sub(_t("Compress"));
+        sl(_t("Quality (CRF)"), _t("Lower = better quality and bigger file. About 18 is near lossless, 23 is the default, 30 is small"), 'crf', 14, 40, 1);
+        dd(_t("Encoding speed"), _t("Slower speeds make smaller files at the same quality"), 'preset2', [['ultrafast', "Fastest"], ['veryfast', "Very fast"], ['fast', "Fast"], ['medium', "Medium"], ['slow', "Slow"], ['veryslow', "Slowest"]]);
+        txt(_t("Target file size (MB)"), _t("Optional. Picks a bitrate to reach about this size and overrides the quality above"), 'targetMB', { num: true });
+        dd(_t("Video codec"), _t("H.265 is smaller but not playable everywhere"), 'vcodec', [['auto', "Automatic"], ['h264', "H.264"], ['h265', "H.265 (HEVC)"], ['vp9', "VP9"]]);
+        sub(_t("Convert the format"));
+        dd(_t("Container"), _t("The result is saved as a new file; the original is kept"), 'fmt', [['mp4', 'MP4'], ['mkv', 'MKV'], ['webm', 'WebM'], ['mov', 'MOV'], ['avi', 'AVI'], ['gif', 'GIF (animated, no sound)']]);
+        break;
+      }
+      case 'picture': {
+        sub(_t("Adjust"));
+        sl(_t("Brightness"), '', 'brightness', -1, 1, 0.05); sl(_t("Contrast"), '', 'contrast', 0, 3, 0.05);
+        sl(_t("Saturation"), '', 'saturation', 0, 3, 0.05); sl(_t("Gamma"), '', 'gamma', 0.1, 3, 0.05);
+        btn(_t("Reset adjustments"), '', "Reset", () => { c.brightness = 0; c.contrast = 1; c.saturation = 1; c.gamma = 1; this.renderBody(); this.upd(); });
+        sub(_t("Filter effect"));
+        dd(_t("Filter effect"), '', 'filter', [['none', "None"], ['gray', "Black and white"], ['sepia', "Sepia"], ['vivid', "Vivid"], ['warm', "Warm"], ['cool', "Cool"], ['blur', "Blur"], ['sharpen', "Sharpen"], ['denoise', "Reduce noise"], ['vignette', "Vignette"], ['negative', "Negative"]], true);
+        if (c.filter === 'blur' || c.filter === 'sharpen') sl(_t("Strength"), '', 'filterAmt', 1, 20, 1);
+        break;
+      }
+      case 'audio': {
+        sub(_t("Sound"));
+        tog(_t("Remove the audio"), _t("The exported video has no sound"), 'removeAudio', true);
+        if (!c.removeAudio) {
+          sl(_t("Volume (dB)"), _t("0 = unchanged, +6 is about twice as loud, -6 about half"), 'volDb', -30, 30, 1);
+          txt(_t("Fade in (seconds)"), '', 'fadeIn', { num: true }); txt(_t("Fade out (seconds)"), '', 'fadeOut', { num: true });
+        }
+        sub(_t("Extract the audio"));
+        dd(_t("Audio format"), '', 'extFmt', [['mp3', 'MP3'], ['m4a', 'M4A (AAC)'], ['wav', 'WAV'], ['flac', 'FLAC'], ['ogg', 'OGG'], ['opus', 'Opus']]);
+        txt(_t("Bitrate (kbps)"), _t("Ignored for WAV and FLAC"), 'extBr', { num: true });
+        btn(_t("Extract audio"), _t("Uses the start / end of the Basics tab and the volume above"), "Extract", () => this.runExtract());
+        break;
+      }
+      case 'speed': {
+        sub(_t("Speed"));
+        dd(_t("Preset"), _t("Slow motion below 1×, fast forward above 1×. The pitch of the sound is kept"), 'speed', [[0.25, '0.25×'], [0.5, '0.5×'], [0.75, '0.75×'], [1, '1×'], [1.25, '1.25×'], [1.5, '1.5×'], [2, '2×'], [3, '3×'], [4, '4×']], true, true);
+        txt(_t("Custom speed"), _t("A number between 0.25 and 8"), 'speed', { num: true });
+        break;
+      }
+      case 'text': {
+        sub(_t("Subtitles"));
+        fileRow(_t("Subtitle file"), _t(".srt, .ass or .vtt in your vault"), 'subFile', ['srt', 'ass', 'ssa', 'vtt'], _t("Choose a subtitle file"));
+        dd(_t("Subtitle mode"), _t("Burn in = part of the picture. Embed = a track you can switch off"), 'subMode', [['burn', "Burn into the picture"], ['embed', "Embed as a track"]]);
+        sub(_t("Text"));
+        tog(_t("Add text"), '', 'textOn', true);
+        if (c.textOn) {
+          S(_t("Text"), '').addTextArea((t) => { t.setValue(c.text).onChange((v) => { c.text = v; this.upd(); }); t.inputEl.rows = 2; });
+          txt(_t("Font size"), '', 'textSize', { num: true });
+          S(_t("Text color"), '').addColorPicker((cp) => cp.setValue(c.textColor).onChange((v) => { c.textColor = v; this.upd(); }));
+          tog(_t("Dark background box"), '', 'textBox');
+          dd(_t("Position"), '', 'textPos', VE_POS_OPTS);
+          txt(_t("Margin (px)"), '', 'textMargin', { num: true });
+          txt(_t("Show from"), _t("Optional. Time in the exported video"), 'textFrom'); txt(_t("Show until"), '', 'textTo');
+        }
+        sub(_t("Watermark"));
+        fileRow(_t("Watermark image"), _t("A PNG with a transparent background works best"), 'wmFile', ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'], _t("Choose an image"));
+        if (c.wmFile) {
+          dd(_t("Position"), '', 'wmPos', VE_POS_OPTS);
+          sl(_t("Size (% of the video width)"), '', 'wmScale', 3, 80, 1); sl(_t("Opacity (%)"), '', 'wmOpacity', 5, 100, 5);
+          txt(_t("Margin (px)"), '', 'wmMargin', { num: true });
+        }
+        break;
+      }
+      case 'export': {
+        sub(_t("Output"));
+        dd(_t("Format"), '', 'fmt', [['mp4', 'MP4'], ['mkv', 'MKV'], ['webm', 'WebM'], ['mov', 'MOV'], ['avi', 'AVI'], ['gif', 'GIF (animated, no sound)']]);
+        dd(_t("Video codec"), '', 'vcodec', [['auto', "Automatic"], ['h264', "H.264"], ['h265', "H.265 (HEVC)"], ['vp9', "VP9"], ['copy', "Copy (no re-encoding)"]]);
+        dd(_t("Audio codec"), '', 'acodec', [['auto', "Automatic"], ['aac', "AAC"], ['mp3', "MP3"], ['opus', "Opus"], ['copy', "Copy (no re-encoding)"]]);
+        txt(_t("Frame rate (fps)"), _t("Empty = same as the original"), 'fps', { num: true });
+        txt(_t("Video bitrate (kbps)"), _t("Optional. Overrides the quality (CRF) of the File tab"), 'vbr', { num: true });
+        txt(_t("Audio bitrate (kbps)"), '', 'abr', { num: true });
+        sub(_t("Save to"));
+        dd(_t("Location"), '', 'outDir', [['same', "Next to the original"], ['folder', "A folder in the vault"]], true);
+        if (c.outDir === 'folder') txt(_t("Folder"), _t("Created if it does not exist"), 'outFolder', { ph: 'Videos/edited' });
+        txt(_t("Name suffix"), _t("Added to the original name. Existing files are never overwritten"), 'suffix');
+        break;
+      }
+    }
+  }
+  // ---- 摘要 ----
+  summaryList() {
+    const c = this.c, o = [];
+    const st = veParseTime(c.start), en = veParseTime(c.end);
+    if (st || en) o.push(_t("Trim {0} – {1}", c.start || '0', c.end || _t("end")));
+    if (c.rotate) o.push(_t("Rotate {0}°", c.rotate)); if (c.flipH) o.push(_t("Flip horizontally")); if (c.flipV) o.push(_t("Flip vertically"));
+    if (c.cropOn && c.cw && c.ch) o.push(_t("Crop {0}×{1}", c.cw, c.ch));
+    if (c.scaleMode !== 'none') { const z = veOutSize(Object.assign({}, c, { cropOn: false, rotate: 0 }), this.info || {}); o.push(_t("Scale {0}", z.w ? `${z.w}×${z.h}` : c.scaleMode)); }
+    if (c.brightness || c.contrast !== 1 || c.saturation !== 1 || c.gamma !== 1) o.push(_t("Adjust picture"));
+    if (c.filter !== 'none') o.push(_t("Filter: {0}", c.filter));
+    if (c.removeAudio) o.push(_t("Remove audio")); else { if (c.volDb) o.push(_t("Volume {0} dB", c.volDb)); if (c.fadeIn || c.fadeOut) o.push(_t("Fade")); }
+    if (c.speed !== 1) o.push(_t("Speed {0}×", c.speed));
+    if (c.subFile) o.push(_t("Subtitles")); if (c.textOn && c.text) o.push(_t("Text")); if (c.wmFile) o.push(_t("Watermark"));
+    return o;
+  }
+  refreshSummary() {
+    if (!this.sumEl) return;
+    const o = this.summaryList(), z = this.info ? veOutSize(this.c, this.info) : { w: 0 };
+    this.sumEl.setText((o.length ? o.join('  ·  ') : _t("No changes yet")) + (z.w ? '   →   ' + z.w + '×' + z.h + '  ' + this.c.fmt.toUpperCase() : '   →   ' + this.c.fmt.toUpperCase()));
+    this.errEl.setText('');
+    this.updateGate();
+  }
+  keyNow() { return JSON.stringify([this.file.path, this.c]); }
+  fresh() { return !!this.convKey && this.convKey === this.keyNow(); }
+  // 轉化並預覽之後才能導出；設定一改就要重新轉化
+  updateGate() {
+    if (!this.runBtn) return;
+    const fresh = this.fresh();
+    this.runBtn.setDisabled(this.running || !fresh);
+    if (this.convBtn) this.convBtn.setDisabled(this.running || (fresh && !!this.prevUrl));
+    this.convNote.setText(this.running ? '' : fresh ? _t("Converted. Check the preview, then press Export.") : this.convKey ? _t("The settings changed. Press Convert and preview again.") : _t("Press Convert and preview to check the result before exporting."));
+  }
+  async convertPreview() {
+    if (this.running || !this.info || !this.info.hasVideo) return;
+    this.errEl.setText('');
+    const c0 = this.c, key = this.keyNow();
+    const pc = Object.assign({}, c0, { fmt: 'mp4', vcodec: 'h264', acodec: 'aac', crf: 30, preset2: 'ultrafast', vbr: '', targetMB: '', abr: 96, fast: false });
+    const st = veParseTime(c0.start) || 0, en = veParseTime(c0.end), srcEnd = en !== null && !Number.isNaN(en) ? en : this.info.dur;
+    if (this.prevLen > 0 && srcEnd && srcEnd - st > this.prevLen) { pc.start = String(st); pc.end = String(st + this.prevLen); }
+    const out = nodePath.join(os.tmpdir(), `ffm_ve_prev_${uid()}.mp4`);
+    this.holder.cancelled = false; this.setRunning(true, _t("Making the preview…"));
+    try {
+      const b = veBuild(pc, this.info, this.ioMain(out, pc));
+      await veRun(this.ff, b.args, b.dur, (r) => { this.progBar.style.width = Math.round(r * 100) + '%'; this.progTxt.setText(Math.round(r * 100) + '%'); }, this.holder);
+      const buf = fs.readFileSync(out);
+      if (this.prevUrl) URL.revokeObjectURL(this.prevUrl);
+      this.prevUrl = URL.createObjectURL(new Blob([buf], { type: 'video/mp4' }));
+      this.prevVideo.src = this.prevUrl; this.prevBox.show();
+      this.convKey = key;
+      try { this.prevVideo.play(); } catch (e) { /* ignore */ }
+    } catch (e) {
+      if (e.message !== 'cancelled') { console.error(e); this.errEl.setText(e.message === 'time' ? _t("The start or end time is not valid") : e.message === 'range' ? _t("The start / end times are outside the video") : _t("Preview failed: ") + e.message); }
+    } finally { try { fs.unlinkSync(out); } catch (e) { /* ignore */ } this.cleanTmp(); this.setRunning(false); }
+  }
+  // ---- 輸出路徑 ----
+  outPath(ext, tag) {
+    const c = this.c, base = this.plugin.basePath();
+    let dir = nodePath.dirname(this.abs(this.file));
+    if (c.outDir === 'folder' && c.outFolder.trim()) { dir = nodePath.join(base, c.outFolder.trim().replace(/^[/\\]+/, '')); fs.mkdirSync(dir, { recursive: true }); }
+    const stem = this.file.basename + (c.suffix || '') + (tag || '');
+    let out = nodePath.join(dir, stem + '.' + ext), n = 1;
+    while (fs.existsSync(out)) out = nodePath.join(dir, `${stem} (${n++}).${ext}`);
+    return out;
+  }
+  // 暫存檔（字幕、文字）：避免路徑裡的特殊字元影響濾鏡語法
+  tmpFile(name, data) {
+    const f = nodePath.join(os.tmpdir(), `ffm_ve_${uid()}_${name}`);
+    fs.writeFileSync(f, data); (this._tmps = this._tmps || []).push(f); return f;
+  }
+  cleanTmp() { (this._tmps || []).forEach((f) => { try { fs.unlinkSync(f); } catch (e) { /* ignore */ } }); this._tmps = []; }
+  ioMain(out, cfg) {
+    const c = cfg || this.c, io = { src: this.abs(this.file), out };
+    const vf = (path) => { const f = this.app.vault.getAbstractFileByPath(path); return f instanceof TFile ? f : null; };
+    if (c.subFile) { const f = vf(c.subFile); if (f) io.sub = this.tmpFile('sub.' + f.extension, fs.readFileSync(this.abs(f))); }
+    if (c.wmFile) { const f = vf(c.wmFile); if (f) io.wm = this.abs(f); }
+    if (c.textOn && c.text) { io.textFile = this.tmpFile('text.txt', c.text); io.font = this.plugin.veFont(); }
+    return io;
+  }
+  buildMain() {
+    const ext = this.c.fmt, out = this.outPath(ext);
+    try { return Object.assign(veBuild(this.c, this.info, this.ioMain(out)), { out }); }
+    catch (e) { throw new Error(e.message === 'time' ? _t("The start or end time is not valid") : e.message === 'range' ? _t("The start / end times are outside the video") : e.message); }
+  }
+  showCommand() {
+    try {
+      const b = this.buildMain(); this.cleanTmp();
+      const q = (s) => (/[\s"'()\[\];|&]/.test(s) ? '"' + s.replace(/"/g, '\\"') + '"' : s);
+      const cmd = [this.ff, ...b.args.filter((x) => !['-progress', 'pipe:1', '-nostats'].includes(x))].map(q).join(' ');
+      new CommandModal(this.app, cmd).open();
+    } catch (e) { this.errEl.setText(e.message); }
+  }
+  // ---- 執行 ----
+  setRunning(on, label) {
+    this.running = on;
+    if (this.cancelBtn) this.cancelBtn.setButtonText(on ? _t("Stop") : _t("Close"));
+    if (on) { this.progWrap.show(); this.progBar.style.width = '0%'; this.progTxt.setText(label || ''); } else this.progWrap.hide();
+    this.updateGate();
+  }
+  onCancel() { if (this.running) { this.holder.cancelled = true; try { this.holder.proc && this.holder.proc.kill(); } catch (e) { /* ignore */ } } else this.close(); }
+  async runJobs(jobs) {
+    if (this.running) return;
+    this.errEl.setText(''); this.holder.cancelled = false; this.setRunning(true);
+    const saved = [];
+    try {
+      for (let i = 0; i < jobs.length; i++) {
+        const j = jobs[i], tag = jobs.length > 1 ? `${i + 1}/${jobs.length}` : '';
+        this.progTxt.setText(tag);
+        await veRun(this.ff, j.args, j.dur, (r) => { this.progBar.style.width = Math.round(r * 100) + '%'; this.progTxt.setText((tag ? tag + '  ' : '') + Math.round(r * 100) + '%'); }, this.holder);
+        saved.push(j.out);
+      }
+      new Notice(_t("Saved {0} file(s): {1}", saved.length, nodePath.basename(saved[saved.length - 1])));
+      this.plugin.saveVeSettings(this.c);
+      setTimeout(() => { if (this.done) this.done(); }, 900);
+    } catch (e) {
+      if (e.message === 'cancelled') { new Notice(_t("Stopped")); jobs.forEach((j) => { try { if (j.out && fs.existsSync(j.out) && !saved.includes(j.out)) fs.unlinkSync(j.out); } catch (er) { /* ignore */ } }); }
+      else { console.error(e); this.errEl.setText(_t("ffmpeg failed: ") + e.message); }
+    } finally { this.cleanTmp(); this.setRunning(false); }
+  }
+  async exportMain() {
+    if (!this.info || !this.info.hasVideo || !this.fresh()) return;
+    try { const b = this.buildMain(); await this.runJobs([b]); } catch (e) { this.errEl.setText(e.message); this.cleanTmp(); }
+  }
+  async runExtract() {
+    if (!this.info.hasAudio) { this.errEl.setText(_t("This video has no audio")); return; }
+    const ext = this.c.extFmt, out = this.outPath(ext, '_audio');
+    const b = veBuildAudio(this.c, this.info, { src: this.abs(this.file), out }, ext);
+    await this.runJobs([Object.assign(b, { out })]);
+  }
+  async runSplit() {
+    const c = this.c, dur = this.info.dur, src = this.abs(this.file);
+    if (!dur) { this.errEl.setText(_t("The video length is unknown")); return; }
+    let cuts = [];
+    if (c.splitMode === 'times') cuts = String(c.splitTimes).split(/[,，;；\s]+/).filter(Boolean).map(veParseTime);
+    else if (c.splitMode === 'every') { const e = Number(c.splitEvery); if (!(e > 0)) { this.errEl.setText(_t("Enter a number of seconds")); return; } for (let t = e; t < dur - 0.5; t += e) cuts.push(t); }
+    else { const n = Math.max(2, Math.round(Number(c.splitN) || 2)); for (let i = 1; i < n; i++) cuts.push(dur * i / n); }
+    if (cuts.some((x) => x === null || Number.isNaN(x) || x <= 0 || x >= dur)) { this.errEl.setText(_t("A cut point is not valid")); return; }
+    cuts = [...new Set(cuts)].sort((a, b) => a - b);
+    if (!cuts.length) { this.errEl.setText(_t("Add at least one cut point")); return; }
+    const pts = [0, ...cuts, dur], jobs = [];
+    const ext = c.splitCopy ? this.file.extension : c.fmt;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], d = pts[i + 1] - pts[i], out = this.outPath(ext, `_part${i + 1}`);
+      const args = ['-hide_banner', '-n', '-progress', 'pipe:1', '-nostats', '-ss', String(a), '-i', src, '-t', String(d)];
+      if (c.splitCopy) args.push('-map', '0:v:0?', '-map', '0:a:0?', '-c', 'copy', '-avoid_negative_ts', 'make_zero');
+      else { const sub = Object.assign({}, c, { start: '', end: '' }); const b = veBuild(Object.assign(sub, { fast: false }), Object.assign({}, this.info, { dur: d }), { src, out }); const rest = b.args.slice(b.args.indexOf('-i') + 2); args.push(...rest.slice(0, -1)); }
+      args.push(out);
+      jobs.push({ args, dur: d, out });
+    }
+    await this.runJobs(jobs);
+  }
+  async runMerge() {
+    const c = this.c;
+    if (!c.merge.length) { this.errEl.setText(_t("Add at least one more video")); return; }
+    this.setRunning(true, _t("Reading the videos…"));
+    try {
+      const files = [this.file, ...c.merge.map((x) => this.app.vault.getAbstractFileByPath(x)).filter((f) => f instanceof TFile)];
+      const srcs = files.map((f) => this.abs(f));
+      const infos = [];
+      for (const s of srcs) infos.push(await veProbe(this.ff, s));
+      if (infos.some((i) => !i.hasVideo)) throw new Error(_t("One of the files could not be read as a video"));
+      const out = this.outPath(c.fmt === 'gif' ? 'mp4' : c.fmt, '_merged'), b = veBuildMerge(c, infos, srcs, out);
+      this.setRunning(false);
+      if (!b.allAudio) new Notice(_t("Some videos have no audio, so the merged video has no sound"));
+      await this.runJobs([Object.assign(b, { out })]);
+    } catch (e) { this.setRunning(false); this.errEl.setText(e.message); }
+  }
+  onClose() { if (this.running) { this.holder.cancelled = true; try { this.holder.proc && this.holder.proc.kill(); } catch (e) { /* ignore */ } } this.cleanTmp(); if (this.prevUrl) URL.revokeObjectURL(this.prevUrl); this.plugin.saveVeSettings(this.c); this.contentEl.empty(); }
+}
+const VE_POS_OPTS = [['tl', "Top left"], ['tc', "Top center"], ['tr', "Top right"], ['ml', "Middle left"], ['c', "Center"], ['mr', "Middle right"], ['bl', "Bottom left"], ['bc', "Bottom center"], ['br', "Bottom right"]];
+class CommandModal extends Modal {
+  constructor(app, cmd) { super(app); this.cmd = cmd; }
+  onOpen() {
+    this.titleEl.setText(_t("ffmpeg command"));
+    const ta = this.contentEl.createEl('textarea', { cls: 'ffm-ve-cmd' }); ta.value = this.cmd; ta.readOnly = true; ta.rows = 8;
+    new Setting(this.contentEl).addButton((b) => b.setButtonText(_t("Copy")).setCta().onClick(() => { navigator.clipboard.writeText(this.cmd); new Notice(_t("Copied")); }))
+      .addButton((b) => b.setButtonText(_t("Close")).onClick(() => this.close()));
+  }
+  onClose() { this.contentEl.empty(); }
+}
+Object.assign(FocusFileManagerPlugin.prototype, {
+  veSaved() { const v = (this.settings.videoEdit = this.settings.videoEdit || {}), o = {}; ['fmt', 'vcodec', 'acodec', 'crf', 'preset2', 'abr', 'outDir', 'outFolder', 'suffix', 'splitCopy', 'extFmt', 'extBr'].forEach((k) => { if (v[k] !== undefined) o[k] = v[k]; }); return o; },
+  saveVeSettings(c) { const v = (this.settings.videoEdit = this.settings.videoEdit || {}); ['fmt', 'vcodec', 'acodec', 'crf', 'preset2', 'abr', 'outDir', 'outFolder', 'suffix', 'splitCopy', 'extFmt', 'extBr'].forEach((k) => { v[k] = c[k]; }); this.saveSoon(); },
+  // 找 ffmpeg：先用設定的路徑，再試 PATH 與常見安裝位置（從桌面啟動的 Obsidian 常常沒有 PATH）
+  ffmpegPath() {
+    if (!HAS_NODE || !Platform.isDesktop) return '';
+    const v = (this.settings.videoEdit = this.settings.videoEdit || {});
+    const cp = require('child_process');
+    const ok = (x) => { try { const r = cp.spawnSync(x, ['-version'], { timeout: 6000, windowsHide: true }); return r.status === 0; } catch (e) { return false; } };
+    if (this._ffOk && this._ffOk.src === (v.ffmpegPath || '')) return this._ffOk.path;
+    const list = [];
+    if (v.ffmpegPath) list.push(v.ffmpegPath);
+    list.push('ffmpeg');
+    if (Platform.isMacOS) list.push('/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/opt/local/bin/ffmpeg');
+    else if (Platform.isWin) list.push('C:\\ffmpeg\\bin\\ffmpeg.exe', 'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe', nodePath.join(os.homedir(), 'scoop', 'shims', 'ffmpeg.exe'));
+    else list.push('/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/snap/bin/ffmpeg');
+    const hit = list.find(ok) || '';
+    this._ffOk = { src: v.ffmpegPath || '', path: hit };
+    return hit;
+  },
+  async pickFfmpeg() {
+    return new Promise((resolve) => {
+      const inp = document.createElement('input'); inp.type = 'file';
+      inp.onchange = async () => {
+        let f = inp.files && inp.files[0], pth = ''; if (f) { try { pth = f.path || (require('electron').webUtils ? require('electron').webUtils.getPathForFile(f) : ''); } catch (e) { pth = f.path || ''; } }
+        if (!pth) { resolve(''); return; }
+        this.settings.videoEdit = Object.assign(this.settings.videoEdit || {}, { ffmpegPath: pth }); this._ffOk = null;
+        await this.saveSettings();
+        if (this.ffmpegPath()) { new Notice(_t("ffmpeg found")); resolve(pth); } else { new Notice(_t("That file did not run as ffmpeg")); resolve(''); }
+      };
+      inp.click();
+    });
+  },
+  // drawtext 的字型：設定優先，否則找系統內含中日韓字的字型
+  veFont() {
+    const v = this.settings.videoEdit || {};
+    if (v.font && fs.existsSync(v.font)) return v.font;
+    const c = Platform.isWin ? ['C:/Windows/Fonts/msjh.ttc', 'C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/meiryo.ttc', 'C:/Windows/Fonts/arial.ttf']
+      : Platform.isMacOS ? ['/System/Library/Fonts/PingFang.ttc', '/System/Library/Fonts/Hiragino Sans GB.ttc', '/System/Library/Fonts/Helvetica.ttc']
+        : ['/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc', '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'];
+    return c.find((x) => fs.existsSync(x)) || '';
+  },
+  openVideoEditor(items, done) {
+    const it = (items || []).find(veIsVideo);
+    if (!it) { new Notice(_t("No video selected")); return; }
+    if (!HAS_NODE || !Platform.isDesktop) { new Notice(_t("Video editing is only available on desktop.")); return; }
+    new VideoEditorModal(this.app, this, it, done).open();
+  }
+});
+
+/* ======================= 自訂義 QR code ======================= */
+// QR 編碼器與讀取器都是自己寫的，沒有引用任何第三方函式庫。依據 ISO/IEC 18004 的公開規格實作。
+const QRC = (function () {
+  // 每個區塊的糾錯碼字數、區塊數（索引 = 版本 1~40；0 不使用）
+  const ECC_PER_BLOCK = {
+    L: [0, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
+    M: [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28],
+    Q: [0, 13, 22, 18, 26, 18, 24, 18, 22, 20, 24, 28, 26, 24, 20, 30, 24, 28, 28, 26, 30, 28, 30, 30, 30, 30, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
+    H: [0, 17, 28, 22, 16, 22, 28, 26, 26, 24, 28, 24, 28, 22, 24, 24, 30, 28, 28, 26, 28, 30, 24, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30]
+  };
+  const NUM_BLOCKS = {
+    L: [0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25],
+    M: [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49],
+    Q: [0, 1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 8, 10, 12, 16, 12, 17, 16, 18, 21, 20, 23, 23, 25, 27, 29, 34, 34, 35, 38, 40, 43, 45, 48, 51, 53, 56, 59, 62, 65, 68],
+    H: [0, 1, 1, 2, 4, 4, 4, 5, 6, 8, 8, 11, 11, 16, 16, 18, 16, 19, 21, 25, 25, 25, 34, 30, 32, 35, 37, 40, 42, 45, 48, 51, 54, 57, 60, 63, 66, 70, 74, 77, 81]
+  };
+  const FORMAT_BITS = { L: 1, M: 0, Q: 3, H: 2 };
+  const ECC_OF_FORMAT = ['M', 'L', 'H', 'Q'];
+  // ---- GF(256)，多項式 x^8+x^4+x^3+x^2+1 ----
+  const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+  for (let i = 0, x = 1; i < 255; i++) { EXP[i] = x; LOG[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11d; }
+  for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+  const gmul = (a, b) => (a && b ? EXP[LOG[a] + LOG[b]] : 0);
+  const ginv = (a) => EXP[255 - LOG[a]];
+  const genCache = {};
+  function generator(deg) {
+    if (genCache[deg]) return genCache[deg];
+    let r = [1];
+    for (let i = 0; i < deg; i++) { const nx = new Array(r.length + 1).fill(0); for (let j = 0; j < r.length; j++) { nx[j] ^= r[j]; nx[j + 1] ^= gmul(r[j], EXP[i]); } r = nx; }
+    return (genCache[deg] = r);
+  }
+  function rsRemainder(data, deg) {
+    const gen = generator(deg), res = new Array(deg).fill(0);
+    for (const b of data) { const f = b ^ res.shift(); res.push(0); if (f) for (let i = 0; i < deg; i++) res[i] ^= gmul(gen[i + 1], f); }
+    return res;
+  }
+  // ---- 版本資料 ----
+  const alignPos = (ver) => {
+    if (ver === 1) return [];
+    const n = Math.floor(ver / 7) + 2, step = ver === 32 ? 26 : Math.ceil((ver * 4 + 4) / (n * 2 - 2)) * 2, r = [6];
+    for (let p = ver * 4 + 10; r.length < n; p -= step) r.splice(1, 0, p);
+    return r;
+  };
+  const rawModules = (ver) => { let r = (16 * ver + 128) * ver + 64; if (ver >= 2) { const n = Math.floor(ver / 7) + 2; r -= (25 * n - 10) * n - 55; if (ver >= 7) r -= 36; } return r; };
+  const dataCodewords = (ver, ecc) => Math.floor(rawModules(ver) / 8) - ECC_PER_BLOCK[ecc][ver] * NUM_BLOCKS[ecc][ver];
+  const MASKS = [
+    (x, y) => (x + y) % 2 === 0, (x, y) => y % 2 === 0, (x, y) => x % 3 === 0, (x, y) => (x + y) % 3 === 0,
+    (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0, (x, y) => ((x * y) % 2) + ((x * y) % 3) === 0,
+    (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0, (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0
+  ];
+  const formatWord = (ecc, mask) => { const d = (FORMAT_BITS[ecc] << 3) | mask; let r = d; for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537); return ((d << 10) | r) ^ 0x5412; };
+  // 函式圖樣（定位點、校正圖樣、時序線、格式與版本資訊區）的位置表；回傳 isFunc[y][x]
+  function functionMap(ver) {
+    const n = ver * 4 + 17, f = Array.from({ length: n }, () => new Uint8Array(n));
+    const rect = (x0, y0, w, h) => { for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) if (y >= 0 && y < n && x >= 0 && x < n) f[y][x] = 1; };
+    rect(0, 0, 9, 9); rect(n - 8, 0, 8, 9); rect(0, n - 8, 9, 8);     // 三個定位點 + 分隔線 + 格式資訊
+    for (let i = 0; i < n; i++) { f[6][i] = 1; f[i][6] = 1; }          // 時序線
+    const ap = alignPos(ver);
+    ap.forEach((cy, i) => ap.forEach((cx, j) => { if ((i === 0 && j === 0) || (i === 0 && j === ap.length - 1) || (i === ap.length - 1 && j === 0)) return; rect(cx - 2, cy - 2, 5, 5); }));
+    if (ver >= 7) { rect(n - 11, 0, 3, 6); rect(0, n - 11, 6, 3); }
+    return f;
+  }
+  const mapCache = {};
+  const getMap = (ver) => mapCache[ver] || (mapCache[ver] = functionMap(ver));
+  // ---- 編碼 ----
+  const ALNUM = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
+  function segmentOf(text) {
+    if (/^[0-9]+$/.test(text)) return { mode: 1, count: text.length, bits: (() => { const b = []; for (let i = 0; i < text.length; i += 3) { const s = text.substr(i, 3); push(b, parseInt(s, 10), s.length * 3 + 1); } return b; })() };
+    if (/^[0-9A-Z $%*+\-./:]+$/.test(text)) return { mode: 2, count: text.length, bits: (() => { const b = []; for (let i = 0; i < text.length; i += 2) { if (i + 1 < text.length) push(b, ALNUM.indexOf(text[i]) * 45 + ALNUM.indexOf(text[i + 1]), 11); else push(b, ALNUM.indexOf(text[i]), 6); } return b; })() };
+    const bytes = Array.from(new TextEncoder().encode(text)), b = [];
+    bytes.forEach((v) => push(b, v, 8));
+    return { mode: 4, count: bytes.length, bits: b };
+  }
+  function push(arr, val, len) { for (let i = len - 1; i >= 0; i--) arr.push((val >>> i) & 1); }
+  const countBits = (mode, ver) => { const k = ver <= 9 ? 0 : ver <= 26 ? 1 : 2; return { 1: [10, 12, 14], 2: [9, 11, 13], 4: [8, 16, 16] }[mode][k]; };
+  function encode(text, ecc, minVer) {
+    ecc = ECC_PER_BLOCK[ecc] ? ecc : 'M';
+    const seg = segmentOf(String(text));
+    let ver = Math.max(1, minVer || 1), used = 0;
+    for (; ; ver++) {
+      if (ver > 40) throw new Error('overflow');
+      used = 4 + countBits(seg.mode, ver) + seg.bits.length;
+      if (seg.count < (1 << countBits(seg.mode, ver)) && used <= dataCodewords(ver, ecc) * 8) break;
+    }
+    const bits = []; push(bits, seg.mode, 4); push(bits, seg.count, countBits(seg.mode, ver)); seg.bits.forEach((x) => bits.push(x));
+    const cap = dataCodewords(ver, ecc) * 8;
+    push(bits, 0, Math.min(4, cap - bits.length)); while (bits.length % 8) bits.push(0);
+    const data = []; for (let i = 0; i < bits.length; i += 8) { let v = 0; for (let j = 0; j < 8; j++) v = (v << 1) | bits[i + j]; data.push(v); }
+    for (let p = 0xec; data.length < cap / 8; p ^= 0xec ^ 0x11) data.push(p);
+    // 分區塊、算糾錯碼、交錯
+    const nb = NUM_BLOCKS[ecc][ver], eccLen = ECC_PER_BLOCK[ecc][ver], raw = Math.floor(rawModules(ver) / 8), nShort = nb - (raw % nb), shortLen = Math.floor(raw / nb);
+    const blocks = []; let k = 0;
+    for (let i = 0; i < nb; i++) { const dl = shortLen - eccLen + (i < nShort ? 0 : 1), dat = data.slice(k, k + dl); k += dl; const e = rsRemainder(dat, eccLen); if (i < nShort) dat.push(0); blocks.push(dat.concat(e)); }
+    const out = [];
+    for (let i = 0; i < blocks[0].length; i++) blocks.forEach((b, j) => { if (i !== shortLen - eccLen || j >= nShort) out.push(b[i]); });
+    return build(ver, ecc, out);
+  }
+  function build(ver, ecc, codewords) {
+    const n = ver * 4 + 17, f = getMap(ver), base = Array.from({ length: n }, () => new Uint8Array(n));
+    const fn = Array.from({ length: n }, () => new Uint8Array(n));   // 真正畫上去的函式圖樣
+    const set = (x, y, v) => { if (x >= 0 && x < n && y >= 0 && y < n) { base[y][x] = v ? 1 : 0; } };
+    for (let i = 0; i < n; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+    const finder = (cx, cy) => { for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) { const d = Math.max(Math.abs(dx), Math.abs(dy)); set(cx + dx, cy + dy, d !== 2 && d !== 4); } };
+    finder(3, 3); finder(n - 4, 3); finder(3, n - 4);
+    const ap = alignPos(ver);
+    ap.forEach((cy, i) => ap.forEach((cx, j) => { if ((i === 0 && j === 0) || (i === 0 && j === ap.length - 1) || (i === ap.length - 1 && j === 0)) return; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1); }));
+    if (ver >= 7) { let r = ver; for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1f25); const bits = (ver << 12) | r; for (let i = 0; i < 18; i++) { const b = (bits >>> i) & 1, a = n - 11 + (i % 3), c = Math.floor(i / 3); set(a, c, b); set(c, a, b); } }
+    // 資料
+    const data = Array.from({ length: n }, () => new Uint8Array(n));
+    let bi = 0;
+    for (let right = n - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let vert = 0; vert < n; vert++) for (let j = 0; j < 2; j++) {
+        const x = right - j, up = ((right + 1) & 2) === 0, y = up ? n - 1 - vert : vert;
+        if (!f[y][x] && bi < codewords.length * 8) { data[y][x] = (codewords[bi >> 3] >>> (7 - (bi & 7))) & 1; bi++; }
+      }
+    }
+    const compose = (mask) => {
+      const m = Array.from({ length: n }, () => new Uint8Array(n));
+      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) m[y][x] = f[y][x] ? base[y][x] : (data[y][x] ^ (MASKS[mask](x, y) ? 1 : 0));
+      const w = formatWord(ecc, mask), bit = (i) => (w >>> i) & 1;
+      for (let i = 0; i <= 5; i++) m[i][8] = bit(i); m[7][8] = bit(6); m[8][8] = bit(7); m[8][7] = bit(8); for (let i = 9; i < 15; i++) m[8][14 - i] = bit(i);
+      for (let i = 0; i < 8; i++) m[8][n - 1 - i] = bit(i); for (let i = 8; i < 15; i++) m[n - 15 + i][8] = bit(i);
+      m[n - 8][8] = 1;
+      return m;
+    };
+    let best = null, bestScore = Infinity, bestMask = 0;
+    for (let mask = 0; mask < 8; mask++) { const m = compose(mask), s = penalty(m, n); if (s < bestScore) { bestScore = s; best = m; bestMask = mask; } }
+    return { n, version: ver, ecc, mask: bestMask, dark: (r, c) => !!(best[r] && best[r][c]) };
+  }
+  function penalty(m, n) {
+    let score = 0, dark = 0;
+    const line = (get) => {
+      let run = 1, prev = get(0), hist = '';
+      for (let i = 1; i <= n; i++) {
+        const v = i < n ? get(i) : -1;
+        if (v === prev) run++; else { if (run >= 5) score += 3 + run - 5; run = 1; prev = v; }
+      }
+      let s = ''; for (let i = 0; i < n; i++) s += get(i);
+      for (let i = 0; i + 11 <= n; i++) { const t = s.substr(i, 11); if (t === '10111010000' || t === '00001011101') score += 40; }
+    };
+    for (let y = 0; y < n; y++) line((i) => m[y][i]);
+    for (let x = 0; x < n; x++) line((i) => m[i][x]);
+    for (let y = 0; y < n - 1; y++) for (let x = 0; x < n - 1; x++) { const v = m[y][x]; if (v === m[y][x + 1] && v === m[y + 1][x] && v === m[y + 1][x + 1]) score += 3; }
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) dark += m[y][x];
+    const total = n * n, k = Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1;
+    return score + Math.max(0, k) * 10;
+  }
+  return { encode, getMap, alignPos, rawModules, ECC_PER_BLOCK, NUM_BLOCKS, ECC_OF_FORMAT, FORMAT_BITS, MASKS, formatWord, EXP, LOG, gmul, ginv, generator, dataCodewords };
+})();
+// 把文字變成 QR 矩陣；ecc = L / M / Q / H
+function qrMatrix(text, ecc) { const r = QRC.encode(text, ecc || 'M'); return { n: r.n, dark: r.dark, version: r.version, mask: r.mask }; }
+
+// ---- QR 讀取器（自己寫的）：圖片 → 找定位點 → 取樣成矩陣 → 糾錯 → 文字 ----
+const QRR = (function () {
+  const { EXP, gmul, ginv, MASKS } = QRC;
+  // ===== Reed–Solomon 糾錯（Berlekamp–Massey + Forney） =====
+  function rsCorrect(cw, nsym) {
+    const n = cw.length, S = new Array(nsym);
+    let any = false;
+    for (let j = 0; j < nsym; j++) { let s = 0; for (let i = 0; i < n; i++) s = gmul(s, EXP[j]) ^ cw[i]; S[j] = s; if (s) any = true; }
+    if (!any) return cw;
+    let C = [1], B = [1], L = 0, m = 1, b = 1;
+    for (let k = 0; k < nsym; k++) {
+      let d = S[k];
+      for (let i = 1; i <= L; i++) d ^= gmul(C[i] || 0, S[k - i]);
+      if (d === 0) { m++; continue; }
+      const T = C.slice(), coef = gmul(d, ginv(b));
+      while (C.length < B.length + m) C.push(0);
+      for (let i = 0; i < B.length; i++) C[i + m] ^= gmul(coef, B[i]);
+      if (2 * L <= k) { L = k + 1 - L; B = T; b = d; m = 1; } else m++;
+    }
+    if (L * 2 > nsym) return null;
+    const pos = [];
+    for (let p = 0; p < n; p++) {
+      const xi = EXP[(255 - (p % 255)) % 255];
+      let v = 0, pw = 1;
+      for (let i = 0; i < C.length; i++) { v ^= gmul(C[i], pw); pw = gmul(pw, xi); }
+      if (v === 0) pos.push(p);
+    }
+    if (pos.length !== L) return null;
+    const omega = new Array(nsym).fill(0);
+    for (let i = 0; i < nsym; i++) for (let j = 0; j <= i && j < C.length; j++) omega[i] ^= gmul(C[j], S[i - j]);
+    const out = cw.slice();
+    for (const p of pos) {
+      const X = EXP[p % 255], xi = ginv(X), xi2 = gmul(xi, xi);
+      let num = 0, pw = 1;
+      for (let i = 0; i < nsym; i++) { num ^= gmul(omega[i], pw); pw = gmul(pw, xi); }
+      let den = 0; pw = 1;
+      for (let i = 1; i < C.length; i += 2) { den ^= gmul(C[i], pw); pw = gmul(pw, xi2); }
+      if (!den) return null;
+      out[n - 1 - p] ^= gmul(X, gmul(num, ginv(den)));
+    }
+    for (let j = 0; j < nsym; j++) { let s = 0; for (let i = 0; i < n; i++) s = gmul(s, EXP[j]) ^ out[i]; if (s) return null; }
+    return out;
+  }
+  // ===== 把取樣出的矩陣解成文字 =====
+  const FORMATS = (() => { const a = []; for (let d = 0; d < 32; d++) { const ecc = QRC.ECC_OF_FORMAT[d >> 3]; a.push({ word: QRC.formatWord(ecc, d & 7), ecc, mask: d & 7 }); } return a; })();
+  const ham = (a, b) => { let x = a ^ b, c = 0; while (x) { c += x & 1; x >>>= 1; } return c; };
+  function readFormat(get, n) {
+    let w1 = 0, w2 = 0;
+    for (let i = 0; i <= 5; i++) w1 |= get(8, i) << i; w1 |= get(8, 7) << 6; w1 |= get(8, 8) << 7; w1 |= get(7, 8) << 8; for (let i = 9; i < 15; i++) w1 |= get(14 - i, 8) << i;
+    for (let i = 0; i < 8; i++) w2 |= get(n - 1 - i, 8) << i; for (let i = 8; i < 15; i++) w2 |= get(8, n - 15 + i) << i;
+    let best = null, bd = 99;
+    for (const f of FORMATS) for (const w of [w1, w2]) { const d = ham(f.word, w); if (d < bd) { bd = d; best = f; } }
+    return bd <= 3 ? best : null;
+  }
+  function readCodewords(get, ver, mask) {
+    const n = ver * 4 + 17, f = QRC.getMap(ver), total = Math.floor(QRC.rawModules(ver) / 8), out = new Array(total).fill(0), mf = MASKS[mask];
+    let bi = 0;
+    for (let right = n - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let vert = 0; vert < n; vert++) for (let j = 0; j < 2; j++) {
+        const x = right - j, up = ((right + 1) & 2) === 0, y = up ? n - 1 - vert : vert;
+        if (!f[y][x] && bi < total * 8) { out[bi >> 3] |= (get(x, y) ^ (mf(x, y) ? 1 : 0)) << (7 - (bi & 7)); bi++; }
+      }
+    }
+    return out;
+  }
+  function deinterleave(cw, ver, ecc) {
+    const nb = QRC.NUM_BLOCKS[ecc][ver], el = QRC.ECC_PER_BLOCK[ecc][ver], total = cw.length, nShort = nb - (total % nb), shortLen = Math.floor(total / nb);
+    const blocks = [], lens = [];
+    for (let i = 0; i < nb; i++) { lens.push(shortLen + (i < nShort ? 0 : 1)); blocks.push([]); }
+    let k = 0;
+    for (let i = 0; i < shortLen - el + 1; i++) for (let b = 0; b < nb; b++) if (i < lens[b] - el) blocks[b].push(cw[k++]);
+    for (let i = 0; i < el; i++) for (let b = 0; b < nb; b++) blocks[b].push(cw[k++]);
+    return { blocks, el };
+  }
+  const ALNUM = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
+  function decodeBytes(bytes, enc) {
+    try { return new TextDecoder(enc || 'utf-8', { fatal: true }).decode(Uint8Array.from(bytes)); } catch (e) { /* 試別的編碼 */ }
+    for (const e of ['shift_jis', 'windows-1252']) { try { return new TextDecoder(e).decode(Uint8Array.from(bytes)); } catch (er) { /* next */ } }
+    return String.fromCharCode(...bytes);
+  }
+  function parseData(data, ver) {
+    let bit = 0; const total = data.length * 8;
+    const read = (len) => { let v = 0; for (let i = 0; i < len; i++) { v = (v << 1) | ((data[bit >> 3] >> (7 - (bit & 7))) & 1); bit++; } return v; };
+    const cbits = (mode) => { const k = ver <= 9 ? 0 : ver <= 26 ? 1 : 2; return { 1: [10, 12, 14], 2: [9, 11, 13], 4: [8, 16, 16], 8: [8, 10, 12] }[mode][k]; };
+    let out = '', eci = 'utf-8';
+    while (total - bit >= 4) {
+      const mode = read(4);
+      if (mode === 0) break;
+      if (mode === 1) { let n = read(cbits(1)); while (n >= 3) { if (total - bit < 10) return null; out += String(read(10)).padStart(3, '0'); n -= 3; } if (n === 2) { if (total - bit < 7) return null; out += String(read(7)).padStart(2, '0'); } else if (n === 1) { if (total - bit < 4) return null; out += String(read(4)); } }
+      else if (mode === 2) { let n = read(cbits(2)); while (n >= 2) { if (total - bit < 11) return null; const v = read(11); out += ALNUM[Math.floor(v / 45)] + ALNUM[v % 45]; n -= 2; } if (n === 1) { if (total - bit < 6) return null; out += ALNUM[read(6)]; } }
+      else if (mode === 4) { const n = read(cbits(4)); if (total - bit < n * 8) return null; const by = []; for (let i = 0; i < n; i++) by.push(read(8)); out += decodeBytes(by, eci); }
+      else if (mode === 8) { const n = read(cbits(8)), by = []; if (total - bit < n * 13) return null; for (let i = 0; i < n; i++) { const v = read(13); let a = Math.floor(v / 0xc0) * 0x100 + (v % 0xc0); a += a < 0x1f00 ? 0x8140 : 0xc140; by.push(a >> 8, a & 255); } out += decodeBytes(by, 'shift_jis'); }
+      else if (mode === 7) { let d = read(8); if ((d & 0x80) === 0) { /* 一個位元組 */ } else if ((d & 0xc0) === 0x80) d = ((d & 0x3f) << 8) | read(8); else d = ((d & 0x1f) << 16) | read(16); eci = { 26: 'utf-8', 3: 'iso-8859-1', 20: 'shift_jis', 29: 'gbk', 25: 'utf-16be', 4: 'iso-8859-2', 15: 'iso-8859-15', 22: 'windows-1251', 23: 'windows-1252', 24: 'windows-1256', 28: 'big5', 30: 'euc-kr' }[d] || 'utf-8'; }
+      else if (mode === 3) read(16); else if (mode === 5) { /* FNC1 */ } else if (mode === 9) read(8);
+      else return null;
+    }
+    return out;
+  }
+  // 解一張已經取樣好的矩陣。mods[y][x]：1 = 黑
+  function decodeMatrix(mods, dim) {
+    const ver = (dim - 17) / 4;
+    if (!Number.isInteger(ver) || ver < 1 || ver > 40) return null;
+    const get = (x, y) => (mods[y] && mods[y][x] ? 1 : 0);
+    const fmt = readFormat(get, dim);
+    if (!fmt) return null;
+    const cw = readCodewords(get, ver, fmt.mask), { blocks, el } = deinterleave(cw, ver, fmt.ecc), data = [];
+    for (const b of blocks) { const fixed = rsCorrect(b, el); if (!fixed) return null; for (let i = 0; i < b.length - el; i++) data.push(fixed[i]); }
+    const text = parseData(data, ver);
+    return text === null ? null : { text, version: ver, ecc: fmt.ecc };
+  }
+  // ===== 圖片處理 =====
+  function toGray(img, scale) {
+    const sw = img.width, sh = img.height, w = Math.max(1, Math.round(sw * scale)), h = Math.max(1, Math.round(sh * scale)), g = new Uint8Array(w * h), d = img.data;
+    const lum = (i) => (d[i * 4] * 306 + d[i * 4 + 1] * 601 + d[i * 4 + 2] * 117) >> 10;
+    if (scale === 1) { for (let i = 0; i < w * h; i++) g[i] = lum(i); return { g, w, h }; }
+    if (scale < 1) {   // 縮小：區塊平均
+      for (let y = 0; y < h; y++) { const y0 = Math.floor(y / scale), y1 = Math.max(y0 + 1, Math.min(sh, Math.floor((y + 1) / scale))); for (let x = 0; x < w; x++) { const x0 = Math.floor(x / scale), x1 = Math.max(x0 + 1, Math.min(sw, Math.floor((x + 1) / scale))); let s = 0, c = 0; for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) { s += lum(yy * sw + xx); c++; } g[y * w + x] = s / c; } }
+      return { g, w, h };
+    }
+    for (let y = 0; y < h; y++) {   // 放大：雙線性
+      const fy = Math.min(sh - 1, y / scale), y0 = Math.floor(fy), y1 = Math.min(sh - 1, y0 + 1), ty = fy - y0;
+      for (let x = 0; x < w; x++) { const fx = Math.min(sw - 1, x / scale), x0 = Math.floor(fx), x1 = Math.min(sw - 1, x0 + 1), tx = fx - x0; g[y * w + x] = (lum(y0 * sw + x0) * (1 - tx) + lum(y0 * sw + x1) * tx) * (1 - ty) + (lum(y1 * sw + x0) * (1 - tx) + lum(y1 * sw + x1) * tx) * ty; }
+    }
+    return { g, w, h };
+  }
+  function binarize(g, w, h, mode, invert) {
+    const bits = new Uint8Array(w * h);
+    if (mode === 'otsu') {
+      const hist = new Array(256).fill(0); for (let i = 0; i < g.length; i++) hist[g[i]]++;
+      let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+      let wb = 0, sb = 0, best = 0, th = 128;
+      for (let t = 0; t < 256; t++) { wb += hist[t]; if (!wb) continue; const wf = g.length - wb; if (!wf) break; sb += t * hist[t]; const mb = sb / wb, mf = (sum - sb) / wf, v = wb * wf * (mb - mf) * (mb - mf); if (v > best) { best = v; th = t; } }
+      for (let i = 0; i < g.length; i++) bits[i] = (g[i] <= th ? 1 : 0) ^ invert;
+      return bits;
+    }
+    // 區域平均：每個像素和附近的平均亮度比較（對光線不均、陰影有效）
+    const win = Math.max(15, (Math.round(Math.min(w, h) / 8) | 1)), r = win >> 1, W1 = w + 1, I = new Uint32Array(W1 * (h + 1));
+    for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += g[y * w + x]; I[(y + 1) * W1 + x + 1] = I[y * W1 + x + 1] + row; } }
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+      for (let x = 0; x < w; x++) {
+        const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1), area = (x1 - x0) * (y1 - y0), s = I[y1 * W1 + x1] - I[y0 * W1 + x1] - I[y1 * W1 + x0] + I[y0 * W1 + x0];
+        bits[y * w + x] = (g[y * w + x] * area < s * 0.9 ? 1 : 0) ^ invert;
+      }
+    }
+    return bits;
+  }
+  // ===== 找三個定位點 =====
+  function crossCheck(bits, w, h, x, y, dx, dy, maxLen) {
+    const at = (px, py) => (px >= 0 && py >= 0 && px < w && py < h ? bits[py * w + px] : -1);
+    let c = [0, 0, 0, 0, 0], px = x, py = y, back = 0;
+    px -= dx; py -= dy;
+    while (at(px, py) === 1) { back++; px -= dx; py -= dy; }
+    if (at(px, py) === -1) return null;
+    while (at(px, py) === 0) { c[1]++; px -= dx; py -= dy; if (c[1] > maxLen) return null; }
+    if (at(px, py) === -1) return null;
+    while (at(px, py) === 1) { c[0]++; px -= dx; py -= dy; if (c[0] > maxLen) return null; }
+    px = x; py = y; let fwd = 0;
+    while (at(px, py) === 1) { fwd++; px += dx; py += dy; }
+    if (at(px, py) === -1) return null;
+    while (at(px, py) === 0) { c[3]++; px += dx; py += dy; if (c[3] > maxLen) return null; }
+    if (at(px, py) === -1) return null;
+    while (at(px, py) === 1) { c[4]++; px += dx; py += dy; if (c[4] > maxLen) return null; }
+    c[2] = back + fwd;
+    const total = c[0] + c[1] + c[2] + c[3] + c[4];
+    if (!ratioOk(c, total)) return null;
+    const start = (dx ? x : y) - back - c[1] - c[0];
+    return { c: start + total / 2, m: total / 7 };
+  }
+  function ratioOk(c, total) {
+    if (total < 7) return false;
+    const m = total / 7, v = m * 0.62;
+    return Math.abs(c[0] - m) < v && Math.abs(c[1] - m) < v && Math.abs(c[2] - 3 * m) < 3 * v && Math.abs(c[3] - m) < v && Math.abs(c[4] - m) < v;
+  }
+  function findFinders(bits, w, h) {
+    const cands = [];
+    for (let y = 0; y < h; y++) {
+      const starts = [], lens = [], cols = [];
+      let cur = bits[y * w], st = 0;
+      for (let x = 1; x <= w; x++) { const v = x < w ? bits[y * w + x] : -1; if (v !== cur) { starts.push(st); lens.push(x - st); cols.push(cur); st = x; cur = v; } }
+      for (let i = 0; i + 4 < lens.length; i++) {
+        if (cols[i] !== 1) continue;
+        const c = [lens[i], lens[i + 1], lens[i + 2], lens[i + 3], lens[i + 4]], total = c[0] + c[1] + c[2] + c[3] + c[4];
+        if (!ratioOk(c, total)) continue;
+        const cx = starts[i + 2] + Math.floor(lens[i + 2] / 2), maxLen = total * 2;
+        const v = crossCheck(bits, w, h, cx, y, 0, 1, maxLen); if (!v) continue;
+        const cy = Math.min(h - 1, Math.max(0, Math.floor(v.c))), hh = crossCheck(bits, w, h, cx, cy, 1, 0, maxLen); if (!hh) continue;
+        const ccx = hh.c, ccy = v.c, ms = (total / 7 + v.m + hh.m) / 3;
+        let hit = null;
+        for (const e of cands) { if (Math.abs(e.x - ccx) <= e.m && Math.abs(e.y - ccy) <= e.m && Math.abs(e.m - ms) <= e.m * 0.5) { hit = e; break; } }
+        if (hit) { hit.x = (hit.x * hit.n + ccx) / (hit.n + 1); hit.y = (hit.y * hit.n + ccy) / (hit.n + 1); hit.m = (hit.m * hit.n + ms) / (hit.n + 1); hit.n++; }
+        else cands.push({ x: ccx, y: ccy, m: ms, n: 1 });
+      }
+    }
+    return cands.filter((c) => c.n >= 2).sort((a, b) => b.n - a.n).slice(0, 14);
+  }
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  function triples(c) {
+    const res = [];
+    for (let i = 0; i < c.length; i++) for (let j = i + 1; j < c.length; j++) for (let k = j + 1; k < c.length; k++) {
+      const t = [c[i], c[j], c[k]], ms = t.map((x) => x.m);
+      if (Math.max(...ms) / Math.min(...ms) > 1.6) continue;
+      const d = [dist(t[1], t[2]), dist(t[0], t[2]), dist(t[0], t[1])];   // d[i] = 第 i 個點對面的邊
+      const hi = d.indexOf(Math.max(...d)), tl = t[hi], p = t[(hi + 1) % 3], q = t[(hi + 2) % 3];
+      const l1 = dist(tl, p), l2 = dist(tl, q), hyp = d[hi], mm = (ms[0] + ms[1] + ms[2]) / 3;
+      if (Math.min(l1, l2) < 7 * mm || Math.min(l1, l2) / Math.max(l1, l2) < 0.5) continue;
+      const cos = ((p.x - tl.x) * (q.x - tl.x) + (p.y - tl.y) * (q.y - tl.y)) / (l1 * l2);
+      if (Math.abs(cos) > 0.55) continue;
+      const score = Math.abs(l1 - l2) / Math.max(l1, l2) + Math.abs(hyp * hyp - l1 * l1 - l2 * l2) / (hyp * hyp) + Math.abs(cos) - (t[0].n + t[1].n + t[2].n) * 0.002;
+      const cross = (p.x - tl.x) * (q.y - tl.y) - (p.y - tl.y) * (q.x - tl.x);
+      res.push({ score, tl, tr: cross > 0 ? p : q, bl: cross > 0 ? q : p, m: mm });
+    }
+    return res.sort((a, b) => a.score - b.score).slice(0, 10);
+  }
+  // ===== 座標轉換（4 點透視） =====
+  function homography(src, dst) {
+    const A = [];
+    for (let i = 0; i < 4; i++) { const [x, y] = src[i], [u, v] = dst[i]; A.push([x, y, 1, 0, 0, 0, -u * x, -u * y, u]); A.push([0, 0, 0, x, y, 1, -v * x, -v * y, v]); }
+    for (let c = 0; c < 8; c++) {
+      let p = c; for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+      if (Math.abs(A[p][c]) < 1e-10) return null;
+      [A[c], A[p]] = [A[p], A[c]];
+      for (let r = 0; r < 8; r++) if (r !== c) { const f = A[r][c] / A[c][c]; for (let k = c; k < 9; k++) A[r][k] -= f * A[c][k]; }
+    }
+    const H = A.map((row, i) => row[8] / row[i]);
+    return (x, y) => { const d = H[6] * x + H[7] * y + 1; return [(H[0] * x + H[1] * y + H[2]) / d, (H[3] * x + H[4] * y + H[5]) / d]; };
+  }
+  // 找右下角的校正圖樣（版本 2 以上才有）
+  function findAlign(bits, w, h, tl, tr, bl, dim, m) {
+    const u = { x: (tr.x - tl.x) / (dim - 7), y: (tr.y - tl.y) / (dim - 7) }, v = { x: (bl.x - tl.x) / (dim - 7), y: (bl.y - tl.y) / (dim - 7) };
+    const a = dim - 6.5 - 3.5, ex = tl.x + a * u.x + a * v.x, ey = tl.y + a * u.y + a * v.y;
+    const px = (x, y) => (x >= 0 && y >= 0 && x < w && y < h ? bits[(y | 0) * w + (x | 0)] : 0);
+    let best = -1, bx = 0, by = 0;
+    const rad = Math.max(3 * m, 8), step = Math.max(1, Math.floor(m / 3));
+    for (let dy = -rad; dy <= rad; dy += step) for (let dx = -rad; dx <= rad; dx += step) {
+      let s = 0;
+      for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+        const want = Math.max(Math.abs(i), Math.abs(j)) !== 1 ? 1 : 0, x = ex + dx + i * u.x + j * v.x, y = ey + dy + i * u.y + j * v.y;
+        if (px(x, y) === want) s++;
+      }
+      if (s > best) { best = s; bx = ex + dx; by = ey + dy; }
+    }
+    return best >= 21 ? { x: bx, y: by } : null;
+  }
+  function sampleAndDecode(bits, w, h, t, dim, transpose) {
+    const { tl, tr, bl, m } = t, ver = (dim - 17) / 4;
+    const px = (x, y) => { const xi = Math.floor(x), yi = Math.floor(y); return xi >= 0 && yi >= 0 && xi < w && yi < h ? bits[yi * w + xi] : 0; };
+    const src0 = [[3.5, 3.5], [dim - 3.5, 3.5], [3.5, dim - 3.5]], dst0 = [[tl.x, tl.y], [tr.x, tr.y], [bl.x, bl.y]];
+    const attempt = (srcBr, dstBr) => {
+      const map = homography([...src0, srcBr], [...dst0, dstBr]);
+      if (!map) return null;
+      const mods = Array.from({ length: dim }, () => new Uint8Array(dim)), o = 0.28;
+      for (let r = 0; r < dim; r++) for (let c = 0; c < dim; c++) {
+        let s = 0;
+        for (const [ox, oy] of [[0, 0], [o, 0], [-o, 0], [0, o], [0, -o]]) { const [X, Y] = map(c + 0.5 + ox, r + 0.5 + oy); s += px(X, Y); }
+        if (transpose) mods[c][r] = s >= 3 ? 1 : 0; else mods[r][c] = s >= 3 ? 1 : 0;
+      }
+      return decodeMatrix(mods, dim);
+    };
+    // 第四個對應點：優先用右下角的校正圖樣；找不到（或版本 1）就用平行四邊形推測，並在附近微調
+    if (ver >= 2) { const br = findAlign(bits, w, h, tl, tr, bl, dim, m); if (br) { const r = attempt([dim - 6.5, dim - 6.5], [br.x, br.y]); if (r) return r; } }
+    const ux = (tr.x - tl.x) / (dim - 7), uy = (tr.y - tl.y) / (dim - 7), vx = (bl.x - tl.x) / (dim - 7), vy = (bl.y - tl.y) / (dim - 7);
+    const bx = tr.x + bl.x - tl.x, by = tr.y + bl.y - tl.y, offs = [0, 0.5, -0.5, 1, -1, 1.5, -1.5, 2, -2, 3, -3], list = [];
+    for (const a of offs) for (const b of offs) list.push([a, b]);
+    list.sort((p, q) => Math.hypot(p[0], p[1]) - Math.hypot(q[0], q[1]));
+    for (const [a, b] of list.slice(0, ver <= 6 ? 121 : 45)) { const r = attempt([dim - 3.5, dim - 3.5], [bx + a * ux + b * vx, by + a * uy + b * vy]); if (r) return r; }
+    return null;
+  }
+  function readBits(bits, w, h, deadline) {
+    const cands = findFinders(bits, w, h);
+    if (cands.length < 3) return null;
+    for (const t of triples(cands)) {
+      if (Date.now() > deadline) return null;
+      const m = t.m, d1 = dist(t.tl, t.tr) / m, d2 = dist(t.tl, t.bl) / m, est = Math.round((d1 + d2) / 2 + 7);
+      const dims = [];
+      for (const o of [0, -1, 1, -2, 2, -3, 3, -4, 4]) { const d = est + o; if ((d - 17) % 4 === 0 && d >= 21 && d <= 177) dims.push(d); }
+      for (const dim of dims.slice(0, 3)) for (const tr of [false, true]) { const r = sampleAndDecode(bits, w, h, t, dim, tr); if (r) return r; }
+    }
+    return null;
+  }
+  // 主程式：img = { data: RGBA, width, height }；讀不到回傳 null。每一步之間讓出時間，介面不會卡住。
+  async function read(img, budgetMs) {
+    const deadline = Date.now() + (budgetMs || 4500), longest = Math.max(img.width, img.height), scales = [];
+    if (longest > 1500) scales.push(1500 / longest, 900 / longest); else scales.push(1);
+    if (longest < 520) scales.push(2); if (longest < 260) scales.push(3);
+    const tick = () => new Promise((res) => setTimeout(res, 0));
+    for (const sc of scales) {
+      const { g, w, h } = toGray(img, sc);
+      for (const mode of ['local', 'otsu']) for (const inv of [0, 1]) {
+        if (Date.now() > deadline) return null;
+        await tick();
+        const r = readBits(binarize(g, w, h, mode, inv), w, h, deadline);
+        if (r) { r.inverted = !!inv; return r; }
+      }
+    }
+    return null;
+  }
+  return { read, decodeMatrix, rsCorrect };
+})();
+async function qrReadImage(img, budgetMs) { try { return await QRR.read(img, budgetMs); } catch (e) { return null; } }
+
+const QR_SOCIAL = {
+  facebook: ['Facebook', 'https://facebook.com/{h}'], instagram: ['Instagram', 'https://instagram.com/{h}'], x: ['X (Twitter)', 'https://x.com/{h}'],
+  threads: ['Threads', 'https://threads.net/@{h}'], youtube: ['YouTube', 'https://youtube.com/@{h}'], tiktok: ['TikTok', 'https://tiktok.com/@{h}'],
+  linkedin: ['LinkedIn', 'https://linkedin.com/in/{h}'], github: ['GitHub', 'https://github.com/{h}'], telegram: ['Telegram', 'https://t.me/{h}'],
+  whatsapp: ['WhatsApp', 'https://wa.me/{h}'], line: ['LINE', 'https://line.me/ti/p/~{h}'], discord: ['Discord', 'https://discord.gg/{h}'], custom: ['Other (full URL)', '{h}']
+};
+const qrWifiEsc = (s) => String(s || '').replace(/([\\;,:"])/g, '\\$1');
+// 依類型組出要放進 QR 的文字
+function qrPayload(o, ctx) {
+  const f = o.f || {}, t = o.type;
+  const url = (u) => { u = String(u || '').trim(); return u && !/^[a-z][a-z0-9+.-]*:/i.test(u) ? 'https://' + u : u; };
+  switch (t) {
+    case 'url': return url(f.url);
+    case 'wifi': return `WIFI:T:${f.sec === 'nopass' ? 'nopass' : f.sec || 'WPA'};S:${qrWifiEsc(f.ssid)};${f.sec === 'nopass' ? '' : 'P:' + qrWifiEsc(f.pass) + ';'}${f.hidden ? 'H:true;' : ''};`;
+    case 'email': { const q = []; if (f.subject) q.push('subject=' + encodeURIComponent(f.subject)); if (f.body) q.push('body=' + encodeURIComponent(f.body)); return 'mailto:' + String(f.to || '').trim() + (q.length ? '?' + q.join('&') : ''); }
+    case 'phone': return 'tel:' + String(f.phone || '').replace(/\s+/g, '');
+    case 'sms': return 'SMSTO:' + String(f.phone || '').replace(/\s+/g, '') + ':' + (f.msg || '');
+    case 'geo': return `geo:${String(f.lat || '').trim()},${String(f.lng || '').trim()}`;
+    case 'vcard': {
+      const L = ['BEGIN:VCARD', 'VERSION:3.0'], e = (s) => String(s).replace(/([,;\\])/g, '\\$1').replace(/\n/g, '\\n');
+      const nm = String(f.name || '').trim();
+      L.push('N:' + e(nm) + ';;;;', 'FN:' + e(nm));
+      if (f.org) L.push('ORG:' + e(f.org)); if (f.title) L.push('TITLE:' + e(f.title)); if (f.phone) L.push('TEL:' + e(f.phone));
+      if (f.email) L.push('EMAIL:' + e(f.email)); if (f.url) L.push('URL:' + e(f.url)); if (f.addr) L.push('ADR:;;' + e(f.addr) + ';;;;');
+      L.push('END:VCARD'); return L.join('\n');
+    }
+    case 'social': { const d = QR_SOCIAL[f.platform || 'instagram'] || QR_SOCIAL.custom; let h = String(f.handle || '').trim(); if (f.platform !== 'custom') h = h.replace(/^@/, ''); return d[1].replace('{h}', h); }
+    case 'note': { let p = String(f.note || '').trim().replace(/\.md$/i, ''); return p ? `obsidian://open?vault=${encodeURIComponent((ctx && ctx.vault) || '')}&file=${encodeURIComponent(p)}` : ''; }
+    default: return String(f.text || '');
+  }
+}
+const qrN = (v) => Math.round(v * 100) / 100;
+const qrXml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
+const qrRRect = (x, y, w, h, r) => { r = Math.min(r, w / 2, h / 2); return `M${qrN(x + r)} ${qrN(y)}h${qrN(w - 2 * r)}a${qrN(r)} ${qrN(r)} 0 0 1 ${qrN(r)} ${qrN(r)}v${qrN(h - 2 * r)}a${qrN(r)} ${qrN(r)} 0 0 1 ${qrN(-r)} ${qrN(r)}h${qrN(-(w - 2 * r))}a${qrN(r)} ${qrN(r)} 0 0 1 ${qrN(-r)} ${qrN(-r)}v${qrN(-(h - 2 * r))}a${qrN(r)} ${qrN(r)} 0 0 1 ${qrN(r)} ${qrN(-r)}z`; };
+const qrCircle = (cx, cy, r) => `M${qrN(cx - r)} ${qrN(cy)}a${qrN(r)} ${qrN(r)} 0 1 0 ${qrN(2 * r)} 0a${qrN(r)} ${qrN(r)} 0 1 0 ${qrN(-2 * r)} 0z`;
+const qrOcta = (x, y, s, k) => `M${qrN(x + k)} ${qrN(y)}h${qrN(s - 2 * k)}l${qrN(k)} ${qrN(k)}v${qrN(s - 2 * k)}l${qrN(-k)} ${qrN(k)}h${qrN(-(s - 2 * k))}l${qrN(-k)} ${qrN(-k)}v${qrN(-(s - 2 * k))}z`;
+// 定位點外框（7×7 的環）
+function qrEyeOuter(shape, x, y, c) {
+  const E = 7 * c, I = 5 * c;
+  if (shape === 'rounded') return qrRRect(x, y, E, E, 2.2 * c) + qrRRect(x + c, y + c, I, I, 1.2 * c);
+  if (shape === 'circle') return qrCircle(x + E / 2, y + E / 2, E / 2) + qrCircle(x + E / 2, y + E / 2, I / 2);
+  if (shape === 'octagon') return qrOcta(x, y, E, 1.9 * c) + qrOcta(x + c, y + c, I, 1.1 * c);
+  return `M${qrN(x)} ${qrN(y)}h${qrN(E)}v${qrN(E)}h${qrN(-E)}zM${qrN(x + c)} ${qrN(y + c)}h${qrN(I)}v${qrN(I)}h${qrN(-I)}z`;
+}
+// 定位點中心（3×3）
+function qrEyeInner(shape, x, y, c) {
+  const s = 3 * c, cx = x + s / 2, cy = y + s / 2;
+  if (shape === 'rounded') return qrRRect(x, y, s, s, 0.9 * c);
+  if (shape === 'circle') return qrCircle(cx, cy, s / 2);
+  if (shape === 'diamond') return `M${qrN(cx)} ${qrN(y - 0.15 * c)}L${qrN(x + s + 0.15 * c)} ${qrN(cy)}L${qrN(cx)} ${qrN(y + s + 0.15 * c)}L${qrN(x - 0.15 * c)} ${qrN(cy)}z`;
+  if (shape === 'plus') { const a = c; return `M${qrN(x + a)} ${qrN(y)}h${qrN(a)}v${qrN(a)}h${qrN(a)}v${qrN(a)}h${qrN(-a)}v${qrN(a)}h${qrN(-a)}v${qrN(-a)}h${qrN(-a)}v${qrN(-a)}h${qrN(a)}z`; }
+  return `M${qrN(x)} ${qrN(y)}h${qrN(s)}v${qrN(s)}h${qrN(-s)}z`;
+}
+// 單一資料點的形狀
+function qrModule(shape, x, y, c, sc) {
+  const s = c * sc, ox = x + (c - s) / 2, oy = y + (c - s) / 2, cx = x + c / 2, cy = y + c / 2;
+  if (shape === 'dot') return qrCircle(cx, cy, s / 2);
+  if (shape === 'rounded') return qrRRect(ox, oy, s, s, s * 0.32);
+  if (shape === 'diamond') { const h = s * 0.62; return `M${qrN(cx)} ${qrN(cy - h)}L${qrN(cx + h)} ${qrN(cy)}L${qrN(cx)} ${qrN(cy + h)}L${qrN(cx - h)} ${qrN(cy)}z`; }
+  return `M${qrN(ox)} ${qrN(oy)}h${qrN(s)}v${qrN(s)}h${qrN(-s)}z`;
+}
+const QR_STYLE_DEFAULTS = () => ({
+  size: 1024, margin: 2, ecc: 'auto',
+  fg: '#000000', fg2: '', gradAngle: 45, bg: '#ffffff', bgTransparent: false,
+  shape: 'square', dotScale: 0.92, eyeOuter: 'square', eyeInner: 'square', eyeOuterColor: '', eyeInnerColor: '',
+  bgMode: 'none', bgImg: '', imgDim: 0.35, halftoneScale: 0.42,
+  logo: '', logoScale: 0.2, logoBack: 'circle', logoBackColor: '#ffffff',
+  frame: 'none', frameColor: '#000000', frameWidth: 3, label: '', labelColor: ''
+});
+// 組出 SVG 字串。o：樣式；mat：qrMatrix() 的結果
+function qrSvg(o, mat) {
+  const n = mat.n, W = Number(o.size) || 1024, m = Math.max(0, Number(o.margin) || 0), f = o.frame || 'none', label = String(o.label || '').trim();
+  const labelH = label && f !== 'circle' ? Math.round(W * 0.13) : 0, H = W + labelH;
+  const fw = f === 'none' ? 0 : Math.max(2, Math.round(W * 0.0045 * (Number(o.frameWidth) || 3)));
+  let x0, y0, side;
+  if (f === 'circle') { side = Math.floor(W * (label ? 0.58 : 0.64)); x0 = (W - side) / 2; y0 = (W - side) / 2 - (label ? W * 0.05 : 0); }
+  else { const pad = f === 'none' ? 0 : Math.round(W * 0.05); x0 = y0 = pad; side = W - 2 * pad; }
+  const cell = side / (n + 2 * m), ox = x0 + m * cell, oy = y0 + m * cell;
+  const uid = 'q' + Math.random().toString(36).slice(2, 7);
+  const img = o.bgMode !== 'none' && o.bgImg, hasLogo = !!o.logo;
+  const defs = [], parts = [];
+  const grad = o.fg2 ? `url(#g${uid})` : o.fg;
+  if (o.fg2) {
+    const a = (Number(o.gradAngle) || 0) * Math.PI / 180, cx = x0 + side / 2, cy = y0 + side / 2, r = side / 2;
+    defs.push(`<linearGradient id="g${uid}" gradientUnits="userSpaceOnUse" x1="${qrN(cx - Math.cos(a) * r)}" y1="${qrN(cy - Math.sin(a) * r)}" x2="${qrN(cx + Math.cos(a) * r)}" y2="${qrN(cy + Math.sin(a) * r)}"><stop offset="0" stop-color="${o.fg}"/><stop offset="1" stop-color="${o.fg2}"/></linearGradient>`);
+  }
+  // 背景與外框
+  if (!o.bgTransparent) {
+    if (f === 'circle') parts.push(`<circle cx="${W / 2}" cy="${W / 2}" r="${qrN(W / 2 - fw / 2)}" fill="${o.bg}"/>`);
+    else if (f === 'rounded') parts.push(`<rect width="${W}" height="${H}" rx="${qrN(W * 0.07)}" fill="${o.bg}"/>`);
+    else parts.push(`<rect width="${W}" height="${H}" fill="${o.bg}"/>`);
+  }
+  if (img) {
+    parts.push(`<image xlink:href="${o.bgImg}" x="${qrN(x0)}" y="${qrN(y0)}" width="${qrN(side)}" height="${qrN(side)}" preserveAspectRatio="xMidYMid slice"/>`);
+    if (o.bgMode === 'faded' || Number(o.imgDim) > 0) parts.push(`<rect x="${qrN(x0)}" y="${qrN(y0)}" width="${qrN(side)}" height="${qrN(side)}" fill="${o.bg}" fill-opacity="${Number(o.imgDim) || 0}"/>`);
+  }
+  const isEye = (r, c) => (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
+  // Logo 清空區
+  const lb = hasLogo ? side * Math.min(0.35, Number(o.logoScale) || 0.2) : 0, lcx = ox + (n * cell) / 2, lcy = oy + (n * cell) / 2;
+  const inLogo = (x, y) => hasLogo && Math.abs(x + cell / 2 - lcx) < lb / 2 + cell * 0.6 && Math.abs(y + cell / 2 - lcy) < lb / 2 + cell * 0.6;
+  const halftone = img && o.bgMode === 'halftone';
+  const shape = halftone && o.shape === 'square' ? 'square' : o.shape;
+  const sc = halftone ? Number(o.halftoneScale) || 0.42 : Number(o.dotScale) || 0.92;
+  let dark = '', light = '';
+  if (shape === 'bars') {
+    for (let c = 0; c < n; c++) {
+      let r = 0;
+      while (r < n) {
+        if (mat.dark(r, c) && !isEye(r, c)) {
+          let e = r; while (e + 1 < n && mat.dark(e + 1, c) && !isEye(e + 1, c)) e++;
+          const x = ox + c * cell + cell * (1 - sc) / 2, y = oy + r * cell + cell * (1 - sc) / 2, w = cell * sc, h = (e - r + 1) * cell - cell * (1 - sc);
+          if (!inLogo(ox + c * cell, oy + r * cell)) dark += qrRRect(x, y, w, h, w / 2);
+          r = e + 1;
+        } else r++;
+      }
+    }
+  }
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    if (isEye(r, c)) continue;
+    const x = ox + c * cell, y = oy + r * cell;
+    if (inLogo(x, y)) continue;
+    if (mat.dark(r, c)) { if (shape !== 'bars') dark += qrModule(shape, x, y, cell, sc); }
+    else if (halftone) light += qrModule(shape === 'bars' ? 'dot' : shape, x, y, cell, sc * 0.95);
+  }
+  if (light) parts.push(`<path d="${light}" fill="#ffffff" fill-opacity="0.9"/>`);
+  if (dark) parts.push(`<path d="${dark}" fill="${grad}"/>`);
+  // 定位點
+  const eyeCol = o.eyeOuterColor || grad, eyeIn = o.eyeInnerColor || o.eyeOuterColor || grad;
+  [[0, 0], [0, n - 7], [n - 7, 0]].forEach(([r, c]) => {
+    const x = ox + c * cell, y = oy + r * cell;
+    if (img) parts.push(`<rect x="${qrN(x - cell * 0.5)}" y="${qrN(y - cell * 0.5)}" width="${qrN(8 * cell)}" height="${qrN(8 * cell)}" rx="${qrN(cell * 1.2)}" fill="${o.bg}" fill-opacity="0.92"/>`);
+    parts.push(`<path d="${qrEyeOuter(o.eyeOuter, x, y, cell)}" fill="${eyeCol}" fill-rule="evenodd"/>`);
+    parts.push(`<path d="${qrEyeInner(o.eyeInner, x + 2 * cell, y + 2 * cell, cell)}" fill="${eyeIn}"/>`);
+  });
+  // Logo
+  if (hasLogo) {
+    const pad = lb * 0.1, bs = lb + pad * 2, bx = lcx - bs / 2, by = lcy - bs / 2;
+    if (o.logoBack === 'circle') parts.push(`<circle cx="${qrN(lcx)}" cy="${qrN(lcy)}" r="${qrN(bs / 2)}" fill="${o.logoBackColor}"/>`);
+    else if (o.logoBack === 'square') parts.push(`<rect x="${qrN(bx)}" y="${qrN(by)}" width="${qrN(bs)}" height="${qrN(bs)}" rx="${qrN(bs * 0.14)}" fill="${o.logoBackColor}"/>`);
+    parts.push(`<image xlink:href="${o.logo}" x="${qrN(lcx - lb / 2)}" y="${qrN(lcy - lb / 2)}" width="${qrN(lb)}" height="${qrN(lb)}" preserveAspectRatio="xMidYMid meet"/>`);
+  }
+  // 外框與標籤
+  const fcol = o.frameColor || '#000000';
+  if (f === 'circle') parts.push(`<circle cx="${W / 2}" cy="${W / 2}" r="${qrN(W / 2 - fw / 2)}" fill="none" stroke="${fcol}" stroke-width="${fw}"/>`);
+  else if (f === 'rounded') parts.push(`<rect x="${fw / 2}" y="${fw / 2}" width="${W - fw}" height="${H - fw}" rx="${qrN(W * 0.07)}" fill="none" stroke="${fcol}" stroke-width="${fw}"/>`);
+  else if (f === 'square') parts.push(`<rect x="${fw / 2}" y="${fw / 2}" width="${W - fw}" height="${H - fw}" fill="none" stroke="${fcol}" stroke-width="${fw}"/>`);
+  if (label) {
+    const ty = f === 'circle' ? W * 0.86 : W + labelH * 0.66, fs = f === 'circle' ? W * 0.065 : labelH * 0.5;
+    parts.push(`<text x="${W / 2}" y="${qrN(ty)}" text-anchor="middle" font-size="${qrN(fs)}" font-weight="600" font-family="system-ui, -apple-system, 'Segoe UI', 'Microsoft JhengHei', 'PingFang TC', sans-serif" fill="${o.labelColor || fcol}">${qrXml(label)}</text>`);
+  }
+  return { svg: `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${defs.length ? '<defs>' + defs.join('') + '</defs>' : ''}${parts.join('')}</svg>`, w: W, h: H };
+}
+
+
+// 把讀到的文字整理成人看得懂的說明
+function qrDescribe(t) {
+  const L = [], s = String(t);
+  const unesc = (x) => x.replace(/\\([\\;,:"])/g, '$1');
+  if (/^WIFI:/i.test(s)) {
+    const g = (k) => { const r = new RegExp('(?:^|;)' + k + ':((?:\\\\.|[^;])*)', 'i').exec(s.slice(5)); return r ? unesc(r[1]) : ''; };
+    L.push([_t("Type"), 'Wi-Fi'], [_t("Network name (SSID)"), g('S')], [_t("Password"), g('P') || '—'], [_t("Security"), g('T') || '—']);
+  } else if (/^https?:\/\//i.test(s)) L.push([_t("Type"), _t("Website (URL)")]);
+  else if (/^mailto:/i.test(s)) L.push([_t("Type"), _t("Email")], [_t("Email address"), s.slice(7).split('?')[0]]);
+  else if (/^tel:/i.test(s)) L.push([_t("Type"), _t("Phone call")], [_t("Phone number"), s.slice(4)]);
+  else if (/^smsto?:/i.test(s)) L.push([_t("Type"), _t("SMS message")], [_t("Phone number"), s.replace(/^smsto?:/i, '').split(':')[0]]);
+  else if (/^geo:/i.test(s)) L.push([_t("Type"), _t("Location")], [_t("Latitude") + ' / ' + _t("Longitude"), s.slice(4).split('?')[0]]);
+  else if (/^BEGIN:VCARD/i.test(s)) { L.push([_t("Type"), _t("Contact card (vCard)")]); [['FN', "Name"], ['ORG', "Company"], ['TEL', "Phone number"], ['EMAIL', "Email address"]].forEach(([k, l]) => { const r = new RegExp('^' + k + '[^:]*:(.*)$', 'im').exec(s); if (r) L.push([_t(l), r[1].trim()]); }); }
+  else if (/^obsidian:\/\//i.test(s)) L.push([_t("Type"), _t("Obsidian note link")]);
+  return L;
+}
+
+// 把讀到的文字還原成「內容」分頁的欄位（和 qrPayload 相反）
+function qrParse(text) {
+  const s = String(text).trim(), f = {}, dec = (x) => { try { return decodeURIComponent(x); } catch (e) { return x; } };
+  let r;
+  if (/^WIFI:/i.test(s)) {
+    const body = s.slice(5), tok = []; let cur = '', esc = false;
+    for (const ch of body) { if (esc) { cur += ch; esc = false; } else if (ch === '\\') esc = true; else if (ch === ';') { tok.push(cur); cur = ''; } else cur += ch; }
+    if (cur) tok.push(cur);
+    const get = (k) => { const t = tok.find((x) => x.toUpperCase().startsWith(k + ':')); return t ? t.slice(k.length + 1) : ''; };
+    const sec = get('T').toUpperCase();
+    f.ssid = get('S'); f.pass = get('P'); f.sec = sec === 'NOPASS' || sec === '' && !f.pass ? 'nopass' : sec === 'WEP' ? 'WEP' : 'WPA'; f.hidden = get('H').toLowerCase() === 'true';
+    return { type: 'wifi', f };
+  }
+  if (/^mailto:/i.test(s)) {
+    const [addr, q] = s.slice(7).split('?'); f.to = dec(addr);
+    (q || '').split('&').forEach((p) => { const i = p.indexOf('='), k = p.slice(0, i).toLowerCase(); if (k === 'subject') f.subject = dec(p.slice(i + 1)); else if (k === 'body') f.body = dec(p.slice(i + 1)); });
+    return { type: 'email', f };
+  }
+  if (/^tel:/i.test(s)) { f.phone = s.slice(4); return { type: 'phone', f }; }
+  if (/^smsto?:/i.test(s)) { const rest = s.replace(/^smsto?:/i, ''), i = rest.indexOf(':'); f.phone = i < 0 ? rest : rest.slice(0, i); f.msg = i < 0 ? '' : rest.slice(i + 1); return { type: 'sms', f }; }
+  if (/^geo:/i.test(s)) { const [la, ln] = s.slice(4).split('?')[0].split(','); f.lat = (la || '').trim(); f.lng = (ln || '').trim(); return { type: 'geo', f }; }
+  if (/^BEGIN:VCARD/i.test(s)) {
+    const val = (k) => { const m2 = new RegExp('^' + k + '[^:\\n]*:(.*)$', 'im').exec(s); return m2 ? m2[1].replace(/\\n/g, '\n').replace(/\\([,;\\])/g, '$1').trim() : ''; };
+    f.name = val('FN') || val('N').replace(/;+/g, ' ').trim(); f.org = val('ORG'); f.title = val('TITLE'); f.phone = val('TEL'); f.email = val('EMAIL'); f.url = val('URL'); f.addr = val('ADR').replace(/;+/g, ' ').trim();
+    return { type: 'vcard', f };
+  }
+  if ((r = /^obsidian:\/\/open\?(.*)$/i.exec(s))) {
+    const q = {}; r[1].split('&').forEach((p) => { const i = p.indexOf('='); if (i > 0) q[p.slice(0, i)] = dec(p.slice(i + 1)); });
+    if (q.file) { f.note = q.file; return { type: 'note', f }; }
+  }
+  if (/^https?:\/\//i.test(s)) {
+    for (const [k, v] of Object.entries(QR_SOCIAL)) {
+      if (k === 'custom') continue;
+      const re = new RegExp('^' + v[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('https://', 'https?://(?:www\\.)?').replace('\\{h\\}', '@?([^/?#]+)') + '/?(?:[?#].*)?$', 'i');
+      const mm = re.exec(s);
+      if (mm) { f.platform = k; f.handle = dec(mm[1]); return { type: 'social', f }; }
+    }
+    f.url = s; return { type: 'url', f };
+  }
+  f.text = String(text); return { type: 'text', f };
+}
+const QR_TYPES = [['text', 'Text'], ['url', 'Website (URL)'], ['wifi', 'Wi-Fi'], ['social', 'Social media'], ['email', 'Email'], ['phone', 'Phone call'], ['sms', 'SMS message'], ['vcard', 'Contact card (vCard)'], ['geo', 'Location'], ['note', 'Obsidian note link']];
+const QR_SIZES = [[256, 'Small · 256 px (chat, icons)'], [512, 'Medium · 512 px (web)'], [1024, 'Large · 1024 px (default)'], [2048, 'Print · 2048 px'], [4096, 'Poster · 4096 px']];
+const QR_PRESETS = [
+  ['classic', 'Classic black', {}],
+  ['rounded', 'Rounded', { shape: 'rounded', eyeOuter: 'rounded', eyeInner: 'rounded' }],
+  ['dots', 'Dots', { shape: 'dot', dotScale: 0.86, eyeOuter: 'circle', eyeInner: 'circle' }],
+  ['bars', 'Vertical bars', { shape: 'bars', dotScale: 0.8, eyeOuter: 'rounded', eyeInner: 'rounded' }],
+  ['ocean', 'Ocean blue', { fg: '#2457b5', bg: '#e6fcff', shape: 'dot', dotScale: 0.9, eyeOuter: 'octagon', eyeInner: 'plus' }],
+  ['gradient', 'Blue gradient', { fg: '#0ea5e9', fg2: '#1d4ed8', shape: 'rounded', eyeOuter: 'rounded', eyeInner: 'circle' }],
+  ['sunset', 'Sunset gradient', { fg: '#f97316', fg2: '#db2777', shape: 'rounded', eyeOuter: 'rounded', eyeInner: 'rounded' }],
+  ['forest', 'Forest green', { fg: '#14532d', bg: '#ecfdf5', shape: 'rounded', eyeOuter: 'rounded', eyeInner: 'circle' }],
+  ['brass', 'Brass (steampunk)', { fg: '#4a2f0d', bg: '#f3e5c0', eyeOuterColor: '#8a5a14', shape: 'rounded', eyeOuter: 'octagon', eyeInner: 'circle' }],
+  ['badge', 'Round badge', { frame: 'circle', frameColor: '#b87d84', label: 'SCAN ME', shape: 'dot', dotScale: 0.85, eyeOuter: 'circle', eyeInner: 'circle', fg: '#2b2b2b' }],
+  ['card', 'Card with label', { frame: 'rounded', frameColor: '#1f2937', label: 'SCAN ME', shape: 'rounded', fg: '#1f2937', eyeOuter: 'rounded', eyeInner: 'rounded' }],
+  ['photo', 'Photo dot-matrix', { bgMode: 'halftone', imgDim: 0.25, halftoneScale: 0.6, ecc: 'H' }],
+  ['faded', 'Faded photo', { bgMode: 'faded', imgDim: 0.6, shape: 'rounded', ecc: 'H' }]
+];
+const QR_IMG_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', svg: 'image/svg+xml' };
+const qrLum = (hex) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '')); if (!m) return 0.5; const v = parseInt(m[1], 16), f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }; return 0.2126 * f((v >> 16) & 255) + 0.7152 * f((v >> 8) & 255) + 0.0722 * f(v & 255); };
+const qrBlobToDataUrl = (blob) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
+// 縮小圖片（背景與 Logo 不需要太大，太大會讓預覽變慢）
+function qrPrepImage(dataUrl, maxPx, png) {
+  return new Promise((res, rej) => {
+    const im = new Image();
+    im.onload = () => {
+      const k = Math.min(1, maxPx / Math.max(im.naturalWidth, im.naturalHeight)), cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(im.naturalWidth * k)); cv.height = Math.max(1, Math.round(im.naturalHeight * k));
+      cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height);
+      res(cv.toDataURL(png ? 'image/png' : 'image/jpeg', 0.9));
+    };
+    im.onerror = () => rej(new Error('image'));
+    im.src = dataUrl;
+  });
+}
+
+class QrFolderPick extends obsidian.FuzzySuggestModal {
+  constructor(app, list, cb) { super(app); this.list = list; this.cb = cb; this.setPlaceholder(_t("Pick a folder")); }
+  getItems() { return this.list; }
+  getItemText(p) { return p || _t("Vault root"); }
+  onChooseItem(p) { this.cb(p); }
+}
+class QrModal extends Modal {
+  constructor(app, plugin, target, opts) {
+    super(app);
+    this.plugin = plugin; this.target = target; this.opts = opts || {}; this.scan = { status: 'idle', text: '', url: '', name: '' };
+    const saved = Object.assign({}, (plugin.settings.qr || {}).style || {});
+    this.o = Object.assign(QR_STYLE_DEFAULTS(), saved, { type: 'url', f: {} });
+    const out = plugin.settings.qr || {};
+    this.out = { fmt: out.fmt || 'png', folder: typeof out.exportFolder === 'string' ? out.exportFolder : 'QR codes', name: '', nameManual: false, insert: false };
+    this.tab = this.opts.scan ? 'scan' : 'content'; this.cur = null; this.url = ''; this.timer = 0;
+    if (this.opts.scan) { /* 從圖片檔右鍵進來：只讀取，不預設內容 */ } else if (target instanceof TFile) { this.o.type = 'note'; this.o.f.note = target.path.replace(/\.md$/i, ''); }
+    else this.o.f.url = '';
+  }
+  ctx() { return { vault: this.app.vault.getName() }; }
+  onOpen() {
+    const el = this.contentEl;
+    this.modalEl.addClass('ffm-qr-modal');
+    this.titleEl.setText(_t("Custom QR code"));
+    const main = el.createDiv({ cls: 'ffm-qr-main' });
+    const prev = main.createDiv({ cls: 'ffm-qr-prev' });
+    this.prevBox = prev.createDiv({ cls: 'ffm-qr-prev-box' });
+    this.prevImg = this.prevBox.createEl('img', { cls: 'ffm-qr-img' });
+    this.prevMsg = this.prevBox.createDiv({ cls: 'ffm-qr-msg' });
+    this.infoEl = prev.createDiv({ cls: 'setting-item-description ffm-qr-info' });
+    this.warnEl = prev.createDiv({ cls: 'ffm-qr-warn' });
+    this.chkEl = prev.createDiv({ cls: 'ffm-qr-chk' });
+    const form = main.createDiv({ cls: 'ffm-qr-form' });
+    this.tabsEl = form.createDiv({ cls: 'ffm-ve-tabs' });
+    this.bodyEl = form.createDiv({ cls: 'ffm-qr-body' });
+    new Setting(el)
+      .addButton((b) => b.setButtonText(_t("Close")).onClick(() => this.close()))
+      .addButton((b) => b.setButtonText(_t("Check scanning")).onClick(() => this.checkScan()))
+      .addButton((b) => b.setButtonText(_t("Copy image")).onClick(() => this.copyImage()))
+      .addButton((b) => b.setButtonText(_t("Save to vault")).setCta().onClick(() => this.save()));
+    this.renderTabs(); this.renderBody(); this.refresh();
+    if (this.opts.scan instanceof TFile) this.readVaultFile(this.opts.scan);
+  }
+  renderTabs() {
+    const T = [['content', "Content"], ['style', "Style"], ['image', "Image and logo"], ['frame', "Frame and label"], ['output', "Size and output"], ['scan', "Read a QR image"]];
+    this.tabsEl.empty();
+    T.forEach(([k, l]) => { const b = this.tabsEl.createEl('button', { cls: 'ffm-ve-tab' + (this.tab === k ? ' is-on' : ''), text: _t(l) }); b.onclick = () => { this.tab = k; this.renderTabs(); this.renderBody(); }; });
+  }
+  upd() { clearTimeout(this.timer); this.timer = setTimeout(() => this.refresh(), 90); }
+  eccNow() { const o = this.o; return o.ecc === 'auto' ? (o.logo ? 'H' : o.bgMode !== 'none' ? 'Q' : 'M') : o.ecc; }
+  refresh() {
+    const o = this.o, text = qrPayload(o, this.ctx());
+    this.cur = null; this.warnEl.empty(); if (this._sayCheck) this.say('');
+    if (!text) { this.setPrev(''); this.prevMsg.setText(_t("Fill in the content to see the QR code")); this.infoEl.setText(''); return; }
+    let mat;
+    try { mat = qrMatrix(text, this.eccNow()); } catch (e) { this.setPrev(''); this.prevMsg.setText(_t("The content is too long for a QR code. Shorten it or lower the error correction.")); this.infoEl.setText(''); return; }
+    const r = qrSvg(o, mat);
+    this.cur = { svg: r.svg, w: r.w, h: r.h, text, n: mat.n };
+    this.prevMsg.setText('');
+    this.setPrev(r.svg);
+    const ver = (mat.n - 17) / 4;
+    this.infoEl.setText(_t("Version {0} · {1}×{1} modules · {2} characters · error correction {3}", ver, mat.n, text.length, this.eccNow()));
+    this.warnings(mat.n).forEach((w) => this.warnEl.createDiv({ text: '⚠ ' + w }));
+    if (!this.out.nameManual) this.out.name = this.autoName(text);
+  }
+  setPrev(svg) {
+    if (this.url) { URL.revokeObjectURL(this.url); this.url = ''; }
+    if (!svg) { this.prevImg.removeAttribute('src'); this.prevImg.hide(); return; }
+    this.url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+    this.prevImg.src = this.url; this.prevImg.show();
+  }
+  autoName(text) {
+    const s = String(text).replace(/^[a-z][a-z0-9+.-]*:\/*/i, '').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 24);
+    return 'qr-' + (s || 'code');
+  }
+  warnings(n) {
+    const o = this.o, w = [];
+    if (o.margin < 2) w.push(_t("The quiet zone is less than 2 modules; some scanners may fail"));
+    if (o.bgMode === 'none' && !o.bgTransparent) {
+      const a = qrLum(o.fg2 ? o.fg2 : o.fg), b = qrLum(o.bg), hi = Math.max(a, b) + 0.05, lo = Math.min(a, b) + 0.05;
+      if (hi / lo < 3) w.push(_t("Low contrast between the dots and the background"));
+      if (qrLum(o.fg) > qrLum(o.bg)) w.push(_t("Light dots on a dark background are not read by some scanner apps"));
+    }
+    if (o.bgTransparent) w.push(_t("A transparent background is only readable on a light surface"));
+    const px = (o.size * 0.9) / (n + 2 * o.margin);
+    if (px < 4) w.push(_t("Each dot is under 4 px. Use a larger size or shorter content"));
+    if (o.logo && o.logoScale > 0.25) w.push(_t("A large logo may stop the code from scanning"));
+    return w;
+  }
+  /* ---------- 表單 ---------- */
+  renderBody() {
+    const host = this.bodyEl, o = this.o, f = o.f, S = (n, d) => new Setting(host).setName(n).setDesc(d || '');
+    host.empty();
+    const ftxt = (key, name, desc, ph, area) => S(name, desc).addText((t) => { t.setPlaceholder(ph || '').setValue(f[key] || '').onChange((v) => { f[key] = v; this.upd(); }); });
+    const farea = (key, name, desc) => S(name, desc).addTextArea((t) => { t.setValue(f[key] || '').onChange((v) => { f[key] = v; this.upd(); }); t.inputEl.rows = 4; });
+    const dd = (name, desc, key, opts, redraw, num) => S(name, desc).addDropdown((d) => { opts.forEach(([v, l]) => d.addOption(String(v), _t(l))); d.setValue(String(o[key])); d.onChange((v) => { o[key] = num ? Number(v) : v; if (redraw) this.renderBody(); this.upd(); }); });
+    const sl = (name, desc, key, mn, mx, st) => S(name, desc).addSlider((s) => s.setLimits(mn, mx, st).setValue(Number(o[key])).setDynamicTooltip().onChange((v) => { o[key] = v; this.upd(); }));
+    const col = (name, desc, key) => S(name, desc).addColorPicker((c) => c.setValue(o[key] || '#000000').onChange((v) => { o[key] = v; this.upd(); }));
+    const tog = (name, desc, val, fn) => S(name, desc).addToggle((t) => t.setValue(!!val).onChange(fn));
+    const sub = (t) => { const st = new Setting(host).setName(t).setHeading(); st.settingEl.addClass('ffm-subhead'); };
+    const pickImg = (key, label, maxPx, png) => {
+      const fsel = () => { const files = this.app.vault.getFiles().filter((x) => QR_IMG_MIME[x.extension.toLowerCase()]); new VeFilePick(this.app, files, _t("Choose an image"), async (file) => { try { const buf = await this.app.vault.readBinary(file); o[key] = await qrPrepImage(await qrBlobToDataUrl(new Blob([buf], { type: QR_IMG_MIME[file.extension.toLowerCase()] })), maxPx, png); this.renderBody(); this.upd(); } catch (e) { this.say(_t("Could not read this image"), 'bad'); } }).open(); };
+      const up = () => { const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.onchange = async () => { const file = inp.files && inp.files[0]; if (!file) return; try { o[key] = await qrPrepImage(await qrBlobToDataUrl(file), maxPx, png); this.renderBody(); this.upd(); } catch (e) { this.say(_t("Could not read this image"), 'bad'); } }; inp.click(); };
+      S(label, o[key] ? _t("An image is set") : _t("No image chosen")).addButton((b) => b.setButtonText(_t("From the vault…")).onClick(fsel)).addButton((b) => b.setButtonText(_t("Upload…")).onClick(up))
+        .addExtraButton((b) => b.setIcon('x').setTooltip(_t("Clear")).onClick(() => { o[key] = ''; if (key === 'bgImg') o.bgMode = 'none'; this.renderBody(); this.upd(); }));
+    };
+    switch (this.tab) {
+      case 'content': {
+        dd(_t("What is it for?"), '', 'type', QR_TYPES, true);
+        switch (o.type) {
+          case 'url': ftxt('url', _t("Website address"), '', 'https://example.com'); break;
+          case 'wifi':
+            ftxt('ssid', _t("Network name (SSID)")); ftxt('pass', _t("Password"));
+            S(_t("Security")).addDropdown((d) => { d.addOption('WPA', 'WPA / WPA2 / WPA3').addOption('WEP', 'WEP').addOption('nopass', _t("None")); d.setValue(f.sec || 'WPA'); d.onChange((v) => { f.sec = v; this.upd(); }); });
+            tog(_t("Hidden network"), '', f.hidden, (v) => { f.hidden = v; this.upd(); }); break;
+          case 'social':
+            S(_t("Platform")).addDropdown((d) => { Object.entries(QR_SOCIAL).forEach(([k, v]) => d.addOption(k, k === 'custom' ? _t(v[0]) : v[0])); d.setValue(f.platform || 'instagram'); d.onChange((v) => { f.platform = v; this.renderBody(); this.upd(); }); });
+            ftxt('handle', f.platform === 'custom' ? _t("Full URL") : f.platform === 'whatsapp' ? _t("Phone number with country code") : _t("Username or ID"), '', f.platform === 'custom' ? 'https://' : '@name'); break;
+          case 'email': ftxt('to', _t("Email address")); ftxt('subject', _t("Subject")); farea('body', _t("Message")); break;
+          case 'phone': ftxt('phone', _t("Phone number"), '', '+886 2 1234 5678'); break;
+          case 'sms': ftxt('phone', _t("Phone number")); farea('msg', _t("Message")); break;
+          case 'vcard': ftxt('name', _t("Name")); ftxt('org', _t("Company")); ftxt('title', _t("Job title")); ftxt('phone', _t("Phone number")); ftxt('email', _t("Email address")); ftxt('url', _t("Website address")); ftxt('addr', _t("Address")); break;
+          case 'geo': ftxt('lat', _t("Latitude"), '', '25.0330'); ftxt('lng', _t("Longitude"), '', '121.5654'); break;
+          case 'note': ftxt('note', _t("Note path"), _t("Opens this note in Obsidian when scanned (the vault must exist on the scanning device)"), 'Folder/Note'); break;
+          default: farea('text', _t("Text"));
+        }
+        break;
+      }
+      case 'style': {
+        const custom = (this.plugin.settings.qrPresets || []);
+        S(_t("Preset style"), _t("Colors, dot shapes and frames. Your image and logo are kept")).addDropdown((d) => {
+          d.addOption('', _t("Choose a preset…"));
+          QR_PRESETS.forEach(([k, l]) => d.addOption('b:' + k, _t(l)));
+          custom.forEach((c, i) => d.addOption('c:' + i, '★ ' + c.name));
+          d.onChange((v) => { if (!v) return; const pre = v[0] === 'b' ? QR_PRESETS.find((x) => x[0] === v.slice(2))[2] : custom[Number(v.slice(2))].style; this.applyPreset(pre); });
+        }).addButton((b) => b.setButtonText(_t("Save as preset…")).onClick(() => new TextPromptModal(this.app, _t("Name of the preset"), '', async (name) => {
+          name = String(name || '').trim(); if (!name) return;
+          const st = Object.assign({}, this.o); ['type', 'f', 'bgImg', 'logo', 'size'].forEach((k) => delete st[k]);
+          const list = (this.plugin.settings.qrPresets = this.plugin.settings.qrPresets || []); const ex = list.findIndex((x) => x.name === name);
+          if (ex >= 0) list[ex].style = st; else list.push({ name, style: st });
+          await this.plugin.saveSettings(); this.renderBody();
+        }).open()));
+        if (custom.length) S(_t("Delete a saved preset")).addDropdown((d) => { d.addOption('', _t("Choose…")); custom.forEach((c, i) => d.addOption(String(i), c.name)); d.onChange(async (v) => { if (v === '') return; custom.splice(Number(v), 1); await this.plugin.saveSettings(); this.renderBody(); }); });
+        sub(_t("Dots"));
+        dd(_t("Dot shape"), '', 'shape', [['square', "Square"], ['rounded', "Rounded"], ['dot', "Round dots"], ['diamond', "Diamonds"], ['bars', "Vertical bars"]]);
+        sl(_t("Dot size"), _t("Smaller dots leave gaps; below about 0.7 some scanners struggle"), 'dotScale', 0.5, 1, 0.02);
+        sub(_t("Colors"));
+        col(_t("Dot color"), '', 'fg');
+        tog(_t("Gradient"), '', !!o.fg2, (v) => { o.fg2 = v ? (o.fg2 || '#1d4ed8') : ''; this.renderBody(); this.upd(); });
+        if (o.fg2) { col(_t("Gradient end color"), '', 'fg2'); sl(_t("Gradient angle"), '', 'gradAngle', 0, 360, 15); }
+        col(_t("Background color"), '', 'bg');
+        tog(_t("Transparent background"), _t("Saved PNG / SVG has no background"), o.bgTransparent, (v) => { o.bgTransparent = v; this.upd(); });
+        sub(_t("Corner markers (eyes)"));
+        dd(_t("Outer shape"), '', 'eyeOuter', [['square', "Square"], ['rounded', "Rounded"], ['circle', "Circle"], ['octagon', "Octagon"]]);
+        dd(_t("Center shape"), '', 'eyeInner', [['square', "Square"], ['rounded', "Rounded"], ['circle', "Circle"], ['diamond', "Diamond"], ['plus', "Plus"]]);
+        tog(_t("Separate eye colors"), _t("Use other colors for the three corner markers"), !!o.eyeOuterColor, (v) => { o.eyeOuterColor = v ? (o.eyeOuterColor || o.fg) : ''; o.eyeInnerColor = v ? (o.eyeInnerColor || o.fg) : ''; this.renderBody(); this.upd(); });
+        if (o.eyeOuterColor) { col(_t("Outer color"), '', 'eyeOuterColor'); col(_t("Center color"), '', 'eyeInnerColor'); }
+        break;
+      }
+      case 'image': {
+        sub(_t("Background image"));
+        pickImg('bgImg', _t("Background image"), 1400, false);
+        if (o.bgImg) {
+          dd(_t("How the image is used"), _t("Dot-matrix: small dots over the picture (like a halftone). Faded: the picture behind normal dots"), 'bgMode', [['none', "Don't use"], ['halftone', "Dot-matrix over the photo"], ['faded', "Faded photo behind the code"]], true);
+          if (o.bgMode === 'halftone') sl(_t("Dot size on the photo"), _t("Bigger dots scan more easily but hide more of the picture"), 'halftoneScale', 0.25, 0.7, 0.01);
+          if (o.bgMode !== 'none') sl(_t("Fade the picture"), _t("Higher = lighter picture, easier to scan"), 'imgDim', 0, 0.9, 0.05);
+          if (o.bgMode !== 'none' && o.ecc !== 'H') S('', _t("Tip: choose error correction H in the Size and output tab for photo backgrounds")).settingEl.addClass('ffm-qr-tip');
+        }
+        sub(_t("Logo in the center"));
+        pickImg('logo', _t("Logo"), 400, true);
+        if (o.logo) {
+          sl(_t("Logo size"), _t("Percent of the code. Keep it at or below 25%"), 'logoScale', 0.1, 0.35, 0.01);
+          dd(_t("Logo backing"), '', 'logoBack', [['circle', "Circle"], ['square', "Rounded square"], ['none', "None"]]);
+          if (o.logoBack !== 'none') col(_t("Backing color"), '', 'logoBackColor');
+        }
+        break;
+      }
+      case 'frame': {
+        dd(_t("Frame"), '', 'frame', [['none', "None"], ['square', "Square"], ['rounded', "Rounded"], ['circle', "Circle"]], true);
+        if (o.frame !== 'none') { col(_t("Frame color"), '', 'frameColor'); sl(_t("Frame thickness"), '', 'frameWidth', 1, 10, 1); }
+        S(_t("Label"), _t("Text under the code, e.g. SCAN ME. Empty = no label")).addText((t) => t.setPlaceholder('SCAN ME').setValue(o.label).onChange((v) => { o.label = v; this.upd(); }))
+          .addButton((b) => b.setButtonText('SCAN ME').onClick(() => { o.label = 'SCAN ME'; this.renderBody(); this.upd(); }));
+        if (o.label) col(_t("Label color"), _t("Same as the frame color unless you change it"), 'labelColor');
+        break;
+      }
+      case 'scan': {
+        const sc = this.scan;
+        S(_t("Read a QR code from a picture"), _t("Choose a picture from your vault, upload one, or take a photo. The text inside the QR code is shown below."))
+          .addButton((b) => b.setButtonText(_t("From the vault…")).onClick(() => { const files = this.app.vault.getFiles().filter((x) => QR_IMG_MIME[x.extension.toLowerCase()]); new VeFilePick(this.app, files, _t("Choose an image"), (f) => this.readVaultFile(f)).open(); }))
+          .addButton((b) => b.setButtonText(_t("Upload or take a photo…")).onClick(() => { const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.onchange = () => { const f = inp.files && inp.files[0]; if (f) this.readBlob(f, f.name); }; inp.click(); }))
+          .addButton((b) => b.setButtonText(_t("Paste an image")).onClick(async () => { try { const items = await navigator.clipboard.read(); for (const it of items) { const ty = it.types.find((x) => x.startsWith('image/')); if (ty) { this.readBlob(await it.getType(ty), _t("Pasted image")); return; } } this.say(_t("There is no image in the clipboard"), 'warn'); } catch (e) { this.say(_t("Could not paste: ") + e.message, 'bad'); } }));
+        if (sc.url) { const im = host.createEl('img', { cls: 'ffm-qr-scan-img' }); im.src = sc.url; host.createDiv({ cls: 'setting-item-description', text: sc.name }); }
+        if (sc.status === 'busy') host.createDiv({ cls: 'ffm-qr-scan-msg', text: _t("Reading…") });
+        else if (sc.status === 'fail') host.createDiv({ cls: 'ffm-qr-scan-msg is-bad', text: _t("No QR code could be read from this picture. Try a sharper, closer picture where the whole code is visible and not covered. Artistic codes (photo or heavily styled) are often too hard for this reader.") });
+        else if (sc.status === 'ok') {
+          const out = host.createEl('textarea', { cls: 'ffm-qr-scan-out' }); out.value = sc.text; out.readOnly = true; out.rows = Math.min(8, Math.max(3, sc.text.split('\n').length + 1));
+          const info = qrDescribe(sc.text);
+          if (info.length) { const t = host.createEl('table', { cls: 'ffm-qr-scan-info' }); info.forEach(([k, v]) => { const tr = t.createEl('tr'); tr.createEl('td', { text: k }); tr.createEl('td', { text: v }); }); }
+          const row = new Setting(host)
+            .addButton((b) => b.setButtonText(_t("Copy text")).setCta().onClick(() => { navigator.clipboard.writeText(sc.text); this.say(_t("Copied"), 'ok'); }))
+            .addButton((b) => b.setButtonText(_t("Use as content")).onClick(() => this.useScanned()));
+          if (/^https?:\/\//i.test(sc.text)) row.addButton((b) => b.setButtonText(_t("Open link")).onClick(() => window.open(sc.text.trim())));
+        }
+        break;
+      }
+      case 'output': {
+        sub(_t("Size"));
+        S(_t("Size"), _t("Pixels of the saved image. SVG is always sharp at any size")).addDropdown((d) => { QR_SIZES.forEach(([v, l]) => d.addOption(String(v), _t(l))); if (!QR_SIZES.some((x) => x[0] === Number(o.size))) d.addOption(String(o.size), o.size + ' px'); d.setValue(String(o.size)); d.onChange((v) => { o.size = Number(v); this.upd(); }); })
+          .addText((t) => { t.setPlaceholder(_t("Custom")).onChange((v) => { const n = Math.round(Number(v)); if (n >= 128 && n <= 8192) { o.size = n; this.upd(); } }); t.inputEl.style.width = '90px'; });
+        sl(_t("Quiet zone (modules)"), _t("Empty border around the code. Scanners need at least 2"), 'margin', 0, 8, 1);
+        dd(_t("Error correction"), _t("Higher levels survive damage, logos and photos but make denser codes. Automatic picks for you"), 'ecc', [['auto', "Automatic"], ['L', "L · 7%"], ['M', "M · 15%"], ['Q', "Q · 25%"], ['H', "H · 30%"]]);
+        sub(_t("Save"));
+        S(_t("Format")).addDropdown((d) => { d.addOption('png', 'PNG'); d.addOption('svg', 'SVG'); d.addOption('both', _t("PNG and SVG")); d.setValue(this.out.fmt); d.onChange((v) => { this.out.fmt = v; }); });
+        S(_t("Folder"), _t("Every QR code is saved here, so they are easy to find. Created if it does not exist. Empty = the vault root"))
+          .addText((t) => {
+            t.setPlaceholder('QR codes').setValue(this.out.folder).onChange((v) => { this.setFolder(v); });
+            attachSuggest(t.inputEl, (txt) => { const q = String(txt || '').toLowerCase(); return this.plugin.folderPaths().filter((x) => !q || x.toLowerCase().includes(q)).slice(0, 12); }, (c) => { this.setFolder(c); t.setValue(this.out.folder); });
+          })
+          .addButton((b) => b.setButtonText(_t("Choose folder…")).onClick(() => {
+            const list = ['', ...this.plugin.folderPaths().filter((x) => x && x !== '/')];
+            new QrFolderPick(this.app, list, (p) => { this.setFolder(p); this.renderBody(); }).open();
+          }));
+        host.createDiv({ cls: 'setting-item-description ffm-qr-where', text: _t("Will be saved in: {0}", (this.out.folder || _t("Vault root")) + '/') });
+        S(_t("File name"), _t("Without extension. An existing file is never overwritten")).addText((t) => { t.setValue(this.out.name).onChange((v) => { this.out.name = v.trim(); this.out.nameManual = !!v.trim(); }); });
+        tog(_t("Insert into the current note"), _t("Adds an embed link at the cursor after saving"), this.out.insert, (v) => { this.out.insert = v; });
+        break;
+      }
+    }
+  }
+  applyPreset(pre) {
+    const keep = { size: this.o.size, margin: this.o.margin, bgImg: this.o.bgImg, logo: this.o.logo, logoScale: this.o.logoScale, type: this.o.type, f: this.o.f };
+    Object.assign(this.o, QR_STYLE_DEFAULTS(), keep, pre);
+    if (this.o.bgMode !== 'none' && !this.o.bgImg) { this.o.bgMode = 'none'; this.say(_t("Choose a background image in the Image and logo tab to use this style"), 'warn'); }
+    this.renderBody(); this.upd();
+  }
+  /* ---------- 輸出 ---------- */
+  async toCanvas(maxW, forceWhite) {
+    const c = this.cur; if (!c) throw new Error(_t("Fill in the content to see the QR code"));
+    const k = Math.min(1, maxW / c.w), cv = document.createElement('canvas'); cv.width = Math.round(c.w * k); cv.height = Math.round(c.h * k);
+    const ctx = cv.getContext('2d');
+    if (forceWhite) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cv.width, cv.height); }
+    const im = new Image(), u = URL.createObjectURL(new Blob([c.svg], { type: 'image/svg+xml;charset=utf-8' }));
+    await new Promise((res, rej) => { im.onload = res; im.onerror = () => rej(new Error('render')); im.src = u; });
+    ctx.drawImage(im, 0, 0, cv.width, cv.height); URL.revokeObjectURL(u);
+    return cv;
+  }
+  /* ---------- 讀取圖片中的 QR code ---------- */
+  async readVaultFile(f) {
+    try { const buf = await this.app.vault.readBinary(f); await this.readBlob(new Blob([buf], { type: QR_IMG_MIME[f.extension.toLowerCase()] || 'image/png' }), f.path); }
+    catch (e) { this.say(_t("Could not read this image"), 'bad'); }
+  }
+  async readBlob(blob, name) {
+    const sc = this.scan; if (sc.url) URL.revokeObjectURL(sc.url);
+    sc.url = URL.createObjectURL(blob); sc.name = name; sc.status = 'busy'; sc.text = ''; this.tab = 'scan'; this.renderTabs(); this.renderBody();
+    try {
+      const im = new Image(); await new Promise((res, rej) => { im.onload = res; im.onerror = () => rej(new Error('image')); im.src = sc.url; });
+      const k = Math.min(1, 2400 / Math.max(im.naturalWidth, im.naturalHeight)), cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(im.naturalWidth * k)); cv.height = Math.max(1, Math.round(im.naturalHeight * k));
+      const ctx = cv.getContext('2d', { willReadFrequently: true }); ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cv.width, cv.height); ctx.drawImage(im, 0, 0, cv.width, cv.height);
+      const r = await qrReadImage(ctx.getImageData(0, 0, cv.width, cv.height), 4500);
+      if (r) { sc.status = 'ok'; sc.text = r.text; } else sc.status = 'fail';
+    } catch (e) { sc.status = 'fail'; this.say(_t("Could not read this image"), 'bad'); }
+    if (this.tab === 'scan') this.renderBody();
+  }
+  useScanned() {
+    const r = qrParse(this.scan.text);
+    this.o.type = r.type; this.o.f = r.f;
+    this.tab = 'content'; this.renderTabs(); this.renderBody(); this.refresh();
+  }
+  async checkScan() {
+    if (!this.cur) { this.say(_t("Fill in the content to see the QR code"), 'warn', true); return; }
+    this.say(_t("Checking…"), '', true);
+    try {
+      const cv = await this.toCanvas(900, true), r = await qrReadImage(cv.getContext('2d').getImageData(0, 0, cv.width, cv.height), 4500);
+      if (r && r.text === this.cur.text) this.say('✔ ' + _t("The built-in reader reads it correctly."), 'ok', true);
+      else if (r) this.say('✖ ' + _t("It was read, but the text is different from what you entered."), 'bad', true);
+      else this.say('✖ ' + _t("The built-in reader could not read it. Phone cameras are usually stronger, but try more contrast, bigger dots or a fainter photo to be safe."), 'bad', true);
+    } catch (e) { this.say(_t("Check failed: ") + e.message, 'bad', true); }
+  }
+  // 提示直接顯示在視窗內（預覽下方）：ok 綠、warn 橘、bad 紅
+  say(text, kind, isCheck) {
+    if (!this.chkEl) return;
+    clearTimeout(this.sayTimer); this._sayCheck = !!isCheck;
+    this.chkEl.removeClass('is-ok', 'is-bad', 'is-warn'); if (kind) this.chkEl.addClass('is-' + kind);
+    this.chkEl.setText(text || '');
+    if (text && !isCheck) this.sayTimer = setTimeout(() => { if (this.chkEl) { this.chkEl.setText(''); this.chkEl.removeClass('is-ok', 'is-bad', 'is-warn'); } }, 9000);
+  }
+  async copyImage() {
+    try {
+      const cv = await this.toCanvas(this.o.size, false), blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); this.say(_t("Copied"), 'ok');
+    } catch (e) { this.say(_t("Could not copy the image: ") + e.message, 'bad'); }
+  }
+  setFolder(v) {
+    this.out.folder = String(v || '').trim().replace(/^\/+|\/+$/g, '');
+    const q = (this.plugin.settings.qr = this.plugin.settings.qr || {}); q.exportFolder = this.out.folder; this.plugin.saveSoon();
+  }
+  uniquePath(folder, base, ext) {
+    const v = this.app.vault; let n = 0, p;
+    do { p = joinPath(folder, base + (n ? ` (${n})` : '') + '.' + ext); n++; } while (v.getAbstractFileByPath(p));
+    return p;
+  }
+  async save() {
+    if (!this.cur) { this.say(_t("Fill in the content to see the QR code"), 'warn'); return; }
+    const v = this.app.vault, folder = this.out.folder, base = (this.out.name || this.autoName(this.cur.text)).replace(/[\\/:*?"<>|]/g, '-');
+    try {
+      if (folder && !v.getAbstractFileByPath(folder)) await v.createFolder(folder);
+      const saved = [];
+      if (this.out.fmt !== 'svg') {
+        const cv = await this.toCanvas(this.o.size, false), blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
+        const f = await v.createBinary(this.uniquePath(folder, base, 'png'), await blob.arrayBuffer()); saved.push(f);
+      }
+      if (this.out.fmt !== 'png') saved.push(await v.create(this.uniquePath(folder, base, 'svg'), this.cur.svg));
+      this.say(_t("Saved: {0}", saved.map((x) => x.path).join(', ')), 'ok');
+      if (this.out.insert) { const ed = this.app.workspace.activeEditor && this.app.workspace.activeEditor.editor; if (ed) ed.replaceSelection(`![[${saved[0].path}]]`); }
+      this.plugin.requestRefresh();
+    } catch (e) { console.error(e); this.say(_t("Could not save: ") + e.message, 'bad'); }
+  }
+  onClose() {
+    clearTimeout(this.timer); clearTimeout(this.sayTimer); if (this.url) URL.revokeObjectURL(this.url); if (this.scan.url) URL.revokeObjectURL(this.scan.url);
+    const st = Object.assign({}, this.o); ['type', 'f', 'bgImg', 'logo', 'bgMode'].forEach((k) => delete st[k]);
+    this.plugin.settings.qr = { style: st, fmt: this.out.fmt, exportFolder: this.out.folder };
+    this.plugin.saveSoon(); this.contentEl.empty();
+  }
+}
+Object.assign(FocusFileManagerPlugin.prototype, {
+  openQrCode(target, opts) { new QrModal(this.app, this, target, opts).open(); }
+});
+
+/* ======================= 音頻編輯（需要 ffmpeg） ======================= */
+const AE_EXT = ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'oga', 'opus', 'wma', 'aif', 'aiff', 'amr', 'mka'];
+const aeIsAudio = (it) => !!(it && it.file && AE_EXT.includes(String(it.ext || it.file.extension || '').toLowerCase()));
+const AE_DEFAULTS = () => ({
+  segs: null, selS: '', selE: '', smooth: true,
+  trimSilStart: false, trimSilEnd: false, silDb: -50,
+  merge: [], mergeFade: 0,
+  hp: 0, lp: 0, hum: 0, nr: 0, nf: -35, nTrack: false, gate: false, gateDb: -45,
+  gain: 0, norm: false, lufs: -16, comp: false, compTh: -20, compRatio: 3, limit: false, auto: [], fadeIn: 0, fadeOut: 0,
+  mainGain: 0, mainMute: false, tracks: [],
+  fmt: 'mp3', sr: 'keep', ch: 'keep', bits: 16, br: 192,
+  outDir: 'same', outFolder: '', suffix: '_edit'
+});
+const aeSegDur = (segs, dur) => (segs && segs.length ? segs : [{ s: 0, e: dur }]).reduce((a, g) => a + Math.max(0, g.e - g.s), 0);
+// 音量自動化：以（時間, dB）折線內插，轉成 ffmpeg 的 volume 運算式（以秒為單位的輸出時間軸）
+function aeAutoExpr(points) {
+  const p = points.map((x) => ({ t: Number(x.t), db: Number(x.db) })).filter((x) => !Number.isNaN(x.t) && !Number.isNaN(x.db)).sort((a, b) => a.t - b.t);
+  if (!p.length) return '';
+  let g = String(p[p.length - 1].db);
+  for (let i = p.length - 2; i >= 0; i--) {
+    const a = p[i], b = p[i + 1], span = Math.max(0.001, b.t - a.t);
+    g = `if(lt(t,${b.t}),${a.db}+(${b.db - a.db})*(t-${a.t})/${span},${g})`;
+  }
+  g = `if(lt(t,${p[0].t}),${p[0].db},${g})`;
+  return `pow(10,(${g})/20)`;
+}
+// 組出 ffmpeg 參數（純函式，不碰 Obsidian）。io = { src, out, extra:[路徑], tracks:[{path, dur}], limit, newAmix }
+function aeBuild(c, info, io) {
+  const dur = info.dur || 0;
+  const srcSR = info.sr || 44100;
+  let SR = c.sr === 'keep' ? srcSR : Number(c.sr);
+  if (c.fmt === 'opus' && ![8000, 12000, 16000, 24000, 48000].includes(SR)) SR = 48000;
+  const layout = c.ch === 'mono' || (c.ch === 'keep' && info.ch === 1) ? 'mono' : 'stereo';
+  const FMT = `aresample=${SR},aformat=sample_fmts=fltp:channel_layouts=${layout}`;
+  const args = ['-hide_banner', '-n', '-progress', 'pipe:1', '-nostats', '-i', io.src];
+  const fc = [];
+  // 1) 片段：保留、刪除、拆分、重新排列都用同一份片段清單表示
+  const segs = c.segs && c.segs.length ? c.segs : [{ s: 0, e: dur }];
+  for (const g of segs) if (!(g.e > g.s) || g.s < 0) throw new Error('range');
+  const whole = segs.length === 1 && segs[0].s <= 0.001 && (!dur || Math.abs(segs[0].e - dur) < 0.05);
+  let cur = '[0:a]';
+  if (!whole) {
+    segs.forEach((g, i) => {
+      let ch = `atrim=start=${g.s}:end=${g.e},asetpts=PTS-STARTPTS`;
+      if (c.smooth && segs.length > 1) { const f = Math.min(0.008, (g.e - g.s) / 3); ch += `,afade=t=in:d=${f},afade=t=out:st=${(g.e - g.s - f).toFixed(4)}:d=${f}`; }
+      fc.push(`[0:a]${ch}[s${i}]`);
+    });
+    if (segs.length > 1) { fc.push(`${segs.map((_, i) => `[s${i}]`).join('')}concat=n=${segs.length}:v=0:a=1[seg]`); cur = '[seg]'; } else cur = '[s0]';
+  }
+  const m0 = [FMT];
+  const sil = `silenceremove=start_periods=1:start_duration=0.05:start_threshold=${c.silDb}dB`;
+  if (c.trimSilStart) m0.push(sil);
+  if (c.trimSilEnd) m0.push('areverse', sil, 'areverse');
+  fc.push(`${cur}${m0.join(',')}[m0]`);
+  let total = aeSegDur(segs, dur);
+  cur = '[m0]';
+  // 2) 合併其他檔案
+  const extra = io.extra || [];
+  extra.forEach((p, i) => fc.push(`[${i + 1}:a]${FMT}[e${i}]`));
+  const fade = Number(c.mergeFade) || 0;
+  extra.forEach((p, i) => {
+    const o = `[mg${i}]`;
+    if (fade > 0) fc.push(`${cur}[e${i}]acrossfade=d=${fade}:c1=tri:c2=tri${o}`);
+    else fc.push(`${cur}[e${i}]concat=n=2:v=0:a=1${o}`);
+    cur = o;
+  });
+  const extraDur = (io.extraDur || []);
+  extra.forEach((p, i) => { total += (extraDur[i] || 0) - (fade > 0 ? fade : 0); });
+  const inputs = extra.length;
+  for (const p of extra) args.push('-i', p);
+  // 3) 降噪與清理
+  const dn = [];
+  if (Number(c.hp) > 0) dn.push(`highpass=f=${c.hp}`);
+  if (Number(c.hum) > 0) [1, 2, 3].forEach((k) => dn.push(`bandreject=f=${c.hum * k}:width_type=q:w=30`));
+  if (Number(c.nr) > 0) dn.push(`afftdn=nr=${c.nr}:nf=${c.nf}${c.nTrack ? ':tn=1' : ''}`);
+  if (Number(c.lp) > 0) dn.push(`lowpass=f=${c.lp}`);
+  if (c.gate) dn.push(`agate=threshold=${Math.pow(10, c.gateDb / 20).toFixed(5)}:ratio=4:attack=10:release=250`);
+  if (dn.length) { fc.push(`${cur}${dn.join(',')}[dn]`); cur = '[dn]'; }
+  // 4) 多軌混音
+  const tracks = (c.tracks || []).map((t, i) => ({ t, i })).filter((x) => !x.t.mute && io.tracks && io.tracks[x.i]);
+  if (tracks.length) {
+    const nDuck = tracks.filter((x) => x.t.duck).length;
+    const mainChain = [];
+    if (c.mainMute) mainChain.push('volume=0'); else if (Number(c.mainGain)) mainChain.push(`volume=${c.mainGain}dB`);
+    let mainLbl = cur;
+    if (mainChain.length) { fc.push(`${cur}${mainChain.join(',')}[mainv]`); mainLbl = '[mainv]'; }
+    const scs = [];
+    if (nDuck) {   // 旁白說話時壓低背景音樂：把主軌複製成「混音用」加「側鏈用」
+      const outs = ['[mainA]']; for (let i = 0; i < nDuck; i++) { outs.push(`[sc${i}]`); scs.push(`[sc${i}]`); }
+      fc.push(`${mainLbl}asplit=${nDuck + 1}${outs.join('')}`); mainLbl = '[mainA]';
+    }
+    const mixIn = [mainLbl];
+    let anyLoop = false, longest = total, di = 0;
+    tracks.forEach((x, k) => {
+      const t = x.t, idx = 1 + inputs + k;
+      args.push('-i', io.tracks[x.i].path);
+      const ch = [];
+      const ts = veParseTime(t.start), te = veParseTime(t.end);
+      if (ts || te) ch.push(`atrim=${ts ? 'start=' + ts : ''}${ts && te ? ':' : ''}${te ? 'end=' + te : ''}`, 'asetpts=PTS-STARTPTS');
+      ch.push(FMT);
+      if (t.loop) { ch.push('aloop=loop=-1:size=2147483647', `atrim=end=${(total || 60).toFixed(3)}`, 'asetpts=PTS-STARTPTS'); anyLoop = true; }
+      const tdur = t.loop ? total : Math.max(0, ((te || io.tracks[x.i].dur || 0) - (ts || 0)));
+      if (Number(t.fadeIn) > 0) ch.push(`afade=t=in:d=${t.fadeIn}`);
+      if (Number(t.fadeOut) > 0 && tdur) ch.push(`afade=t=out:st=${Math.max(0, tdur - t.fadeOut).toFixed(3)}:d=${t.fadeOut}`);
+      if (Number(t.gain)) ch.push(`volume=${t.gain}dB`);
+      const off = Math.round((Number(t.offset) || 0) * 1000);
+      if (off > 0) ch.push(`adelay=${off}:all=1`);
+      fc.push(`[${idx}:a]${ch.join(',')}[t${k}]`);
+      let lab = `[t${k}]`;
+      if (t.duck) { fc.push(`${lab}${scs[di++]}sidechaincompress=threshold=0.03:ratio=10:attack=20:release=350[d${k}]`); lab = `[d${k}]`; }
+      mixIn.push(lab); longest = Math.max(longest, off / 1000 + tdur);
+    });
+    const n = mixIn.length;
+    fc.push(`${mixIn.join('')}amix=inputs=${n}:duration=${anyLoop ? 'first' : 'longest'}:dropout_transition=0${io.newAmix === false ? '' : ':normalize=0'}[mix]`);
+    cur = '[mix]';
+    if (io.newAmix === false) { fc.push(`${cur}volume=${n}[mixv]`); cur = '[mixv]'; }
+    total = anyLoop ? total : longest;
+  }
+  // 5) 音量、動態、淡入淡出
+  const v = [];
+  if (Number(c.gain)) v.push(`volume=${c.gain}dB`);
+  const ex = aeAutoExpr(c.auto || []);
+  if (ex) v.push(`volume='${ex}':eval=frame`);
+  if (c.comp) v.push(`acompressor=threshold=${Math.pow(10, c.compTh / 20).toFixed(5)}:ratio=${c.compRatio}:attack=20:release=250:makeup=2`);
+  if (c.norm) v.push(`loudnorm=I=${c.lufs}:TP=-1.5:LRA=11`);
+  if (c.limit) v.push('alimiter=limit=0.97');
+  if (Number(c.fadeIn) > 0) v.push(`afade=t=in:d=${c.fadeIn}`);
+  if (Number(c.fadeOut) > 0 && total) v.push(`afade=t=out:st=${Math.max(0, total - c.fadeOut).toFixed(3)}:d=${c.fadeOut}`);
+  v.push(`aresample=${SR}`);
+  fc.push(`${cur}${v.join(',')}[out]`);
+  args.push('-filter_complex', fc.join(';'), '-map', '[out]', '-vn', '-ar', String(SR), '-ac', layout === 'mono' ? '1' : '2');
+  // 6) 編碼
+  const br = (Number(c.br) || 192) + 'k', bits = Number(c.bits) || 16;
+  switch (c.fmt) {
+    case 'wav': args.push('-c:a', bits === 24 ? 'pcm_s24le' : bits === 32 ? 'pcm_f32le' : 'pcm_s16le'); break;
+    case 'flac': args.push('-c:a', 'flac', ...(bits > 16 ? ['-sample_fmt', 's32', '-bits_per_raw_sample', String(bits === 32 ? 24 : bits)] : ['-sample_fmt', 's16'])); break;
+    case 'm4a': args.push('-c:a', 'aac', '-b:a', br); break;
+    case 'aac': args.push('-c:a', 'aac', '-b:a', br, '-f', 'adts'); break;
+    case 'ogg': args.push('-c:a', 'libvorbis', '-b:a', br); break;
+    case 'opus': args.push('-c:a', 'libopus', '-b:a', br); break;
+    default: args.push('-c:a', 'libmp3lame', '-b:a', br);
+  }
+  if (io.from) args.push('-ss', String(io.from));
+  if (io.limit) args.push('-t', String(io.limit));
+  args.push(io.out);
+  return { args, dur: io.limit ? Math.min(io.limit, total) : total, total };
+}
+// 讀取音頻資訊（長度、取樣率、聲道）
+function aeProbe(ff, file) {
+  return new Promise((resolve, reject) => {
+    const cp = require('child_process');
+    let err = '';
+    const pr = cp.spawn(ff, ['-hide_banner', '-i', file], { windowsHide: true });
+    pr.stderr.on('data', (d) => { err += d.toString(); });
+    pr.on('error', reject);
+    pr.on('close', () => {
+      const d = err.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/), a = err.match(/Audio:\s*([\w]+)[^,\n]*,\s*(\d+)\s*Hz,\s*([^,\n]+)/), b = err.match(/bitrate:\s*(\d+)\s*kb\/s/);
+      const lay = a ? a[3].trim() : '';
+      resolve({ dur: d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0, sr: a ? Number(a[2]) : 0, ch: /mono|1 channel/.test(lay) ? 1 : lay ? 2 : 0, codec: a ? a[1] : '', br: b ? Number(b[1]) : 0, hasAudio: !!a, raw: err });
+    });
+  });
+}
+
+const AE_FORMATS = [['mp3', 'MP3'], ['m4a', 'M4A (AAC)'], ['aac', 'AAC (ADTS)'], ['wav', 'WAV'], ['flac', 'FLAC'], ['ogg', 'OGG (Vorbis)'], ['opus', 'Opus']];
+const AE_NEW_TRACK = (path) => ({ path, start: '', end: '', offset: 0, gain: 0, fadeIn: 0, fadeOut: 0, loop: false, duck: false, mute: false });
+class AudioEditorModal extends VideoEditorModal {
+  constructor(app, plugin, item, done) {
+    super(app, plugin, item, done);
+    this.c = Object.assign(AE_DEFAULTS(), plugin.aeSaved());
+    this.tab = 'cut'; this.prevLen = 30; this.prevFrom = 0; this.sel = null; this.peaks = null; this.rec = null; this.recPlay = true;
+  }
+  onOpen() {
+    const el = this.contentEl, p = this.plugin;
+    this.modalEl.addClass('ffm-ve-modal'); this.modalEl.addClass('ffm-ae-modal');
+    this.titleEl.setText(_t("Edit audio: {0}", this.file.name));
+    this.ff = p.ffmpegPath();
+    if (!this.ff) { this.renderNoFfmpeg(el); return; }
+    this.infoEl = el.createDiv({ cls: 'setting-item-description ffm-ve-info', text: _t("Reading the audio…") });
+    this.audioEl = el.createEl('audio', { cls: 'ffm-ae-audio' }); this.audioEl.controls = true; this.audioEl.preload = 'metadata';
+    this.audioEl.src = this.app.vault.getResourcePath(this.file);
+    this.wave = el.createEl('canvas', { cls: 'ffm-ae-wave' }); this.wave.width = 1000; this.wave.height = 90; this.wave.hide();
+    this.bindWave();
+    this.audioEl.addEventListener('timeupdate', () => this.drawWave());
+    this.tabsEl = el.createDiv({ cls: 'ffm-ve-tabs' });
+    this.bodyEl = el.createDiv({ cls: 'ffm-ve-body' });
+    this.sumEl = el.createDiv({ cls: 'setting-item-description ffm-ve-sum' });
+    this.convNote = el.createDiv({ cls: 'setting-item-description ffm-ve-conv' });
+    this.prevBox = el.createDiv({ cls: 'ffm-ve-prev' }); this.prevBox.hide();
+    this.prevBox.createDiv({ cls: 'ffm-ve-prev-title', text: _t("Preview of the converted result") });
+    this.prevAudio = this.prevBox.createEl('audio', { cls: 'ffm-ae-audio' }); this.prevAudio.controls = true;
+    new Setting(el).setName(_t("Preview length (seconds)")).setDesc(_t("0 = until the end. Only the preview is limited; the export is complete"))
+      .addText((t) => t.setValue(String(this.prevLen)).onChange((v) => { this.prevLen = Math.max(0, Number(v) || 0); }))
+      .addText((t) => { t.setPlaceholder(_t("from (s)")).onChange((v) => { this.prevFrom = Math.max(0, Number(v) || 0); }); t.inputEl.style.width = '84px'; });
+    this.errEl = el.createDiv({ cls: 'ffm-problem' });
+    this.progWrap = el.createDiv({ cls: 'ffm-ve-prog' }); this.progBar = this.progWrap.createDiv({ cls: 'ffm-ve-prog-bar' }); this.progTxt = this.progWrap.createSpan({ cls: 'ffm-ve-prog-txt' });
+    this.progWrap.hide();
+    new Setting(el)
+      .addButton((b) => b.setButtonText(_t("Show command")).onClick(() => this.showCommand()))
+      .addButton((b) => { this.cancelBtn = b; b.setButtonText(_t("Close")).onClick(() => this.onCancel()); })
+      .addButton((b) => { this.convBtn = b; b.setButtonText(_t("Convert and preview")).onClick(() => this.convertPreview()); })
+      .addButton((b) => { this.runBtn = b; b.setButtonText(_t("Export")).setCta().onClick(() => this.exportMain()); });
+    this.info = { dur: 0, sr: 44100, ch: 2, codec: '', br: 0, hasAudio: true };
+    this.renderTabs(); this.renderBody(); this.refreshSummary();
+    aeProbe(this.ff, this.abs(this.file)).then((i) => {
+      this.info = i;
+      if (!i.hasAudio) { this.infoEl.setText(_t("ffmpeg could not read this file as audio")); return; }
+      if (!this.c.segs) this.c.segs = [{ s: 0, e: i.dur }];
+      this.infoEl.setText(this.infoLine());
+      this.renderBody(); this.refreshSummary(); this.loadWave();
+    }).catch((e) => this.infoEl.setText(_t("Could not start ffmpeg: ") + e.message));
+  }
+  infoLine() { const i = this.info; return `${veFmtTime(i.dur)}  ·  ${i.sr} Hz  ·  ${i.ch === 1 ? _t("mono") : _t("stereo")}  ·  ${i.codec}${i.br ? ' ' + i.br + ' kb/s' : ''}`; }
+  renderTabs() {
+    const T = [['cut', "Cut"], ['merge', "Merge"], ['volume', "Volume"], ['denoise', "Noise reduction"], ['tracks', "Multitrack and recording"], ['format', "Format and quality"]];
+    this.tabsEl.empty();
+    T.forEach(([k, l]) => { const b = this.tabsEl.createEl('button', { cls: 'ffm-ve-tab' + (this.tab === k ? ' is-on' : ''), text: _t(l) }); b.onclick = () => { this.tab = k; this.renderTabs(); this.renderBody(); }; });
+  }
+  /* ---------- 波形 ---------- */
+  async loadWave() {
+    try {
+      if (this.file.stat && this.file.stat.size > 150 * 1024 * 1024) return;
+      const buf = await this.app.vault.readBinary(this.file), AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC(), ab = await ctx.decodeAudioData(buf.slice(0)); ctx.close && ctx.close();
+      const N = 1000, peaks = new Float32Array(N), chs = [];
+      for (let c = 0; c < ab.numberOfChannels; c++) chs.push(ab.getChannelData(c));
+      const step = ab.length / N;
+      for (let i = 0; i < N; i++) { let mx = 0; const a = Math.floor(i * step), b = Math.min(ab.length, Math.floor((i + 1) * step)), inc = Math.max(1, Math.floor((b - a) / 200)); for (const d of chs) for (let j = a; j < b; j += inc) { const v = Math.abs(d[j]); if (v > mx) mx = v; } peaks[i] = mx; }
+      const top = Math.max(...peaks) || 1; for (let i = 0; i < N; i++) peaks[i] /= top;
+      this.peaks = peaks; if (!this.info.dur) this.info.dur = ab.duration;
+      this.wave.show(); this.drawWave();
+    } catch (e) { /* 這個格式瀏覽器無法解碼就不顯示波形 */ }
+  }
+  tOf(x) { return Math.max(0, Math.min(1, x / this.wave.getBoundingClientRect().width)) * (this.info.dur || 0); }
+  bindWave() {
+    let down = null;
+    this.wave.addEventListener('pointerdown', (e) => { down = { x: e.clientX, t: this.tOf(e.clientX - this.wave.getBoundingClientRect().left), moved: false }; this.wave.setPointerCapture(e.pointerId); });
+    this.wave.addEventListener('pointermove', (e) => {
+      if (!down) return;
+      if (Math.abs(e.clientX - down.x) > 4) down.moved = true;
+      if (down.moved) { const t = this.tOf(e.clientX - this.wave.getBoundingClientRect().left); this.setSel(Math.min(down.t, t), Math.max(down.t, t)); }
+    });
+    this.wave.addEventListener('pointerup', (e) => { if (down && !down.moved) { this.audioEl.currentTime = down.t; this.sel = null; this.c.selS = ''; this.c.selE = ''; this.syncSel(); this.drawWave(); } down = null; });
+  }
+  setSel(a, b) { this.sel = { a, b }; this.c.selS = veFmtTime(a); this.c.selE = veFmtTime(b); this.syncSel(); this.drawWave(); }
+  syncSel() { if (this.selSTxt) this.selSTxt.setValue(this.c.selS); if (this.selETxt) this.selETxt.setValue(this.c.selE); }
+  selRange() { const a = veParseTime(this.c.selS), b = veParseTime(this.c.selE); return a !== null && b !== null && !Number.isNaN(a) && !Number.isNaN(b) && b > a ? [a, b] : null; }
+  drawWave() {
+    if (!this.peaks || !this.wave) return;
+    const cv = this.wave, ctx = cv.getContext('2d'), W = cv.width, H = cv.height, dur = this.info.dur || 1, cs = getComputedStyle(document.body);
+    const acc = cs.getPropertyValue('--interactive-accent').trim() || '#7c3aed', txt = cs.getPropertyValue('--text-normal').trim() || '#ddd';
+    ctx.clearRect(0, 0, W, H); ctx.fillStyle = acc;
+    for (let x = 0; x < W; x++) { const p = this.peaks[Math.floor(x / W * this.peaks.length)], h = Math.max(1, p * (H - 6)); ctx.fillRect(x, (H - h) / 2, 1, h); }
+    const segs = (this.c.segs || []).slice().sort((a, b) => a.s - b.s), kept = [];
+    segs.forEach((g) => { const l = kept[kept.length - 1]; if (l && g.s <= l.e) l.e = Math.max(l.e, g.e); else kept.push({ s: g.s, e: g.e }); });
+    ctx.fillStyle = 'rgba(0,0,0,0.5)'; let pos = 0;
+    kept.forEach((g) => { if (g.s > pos) ctx.fillRect(pos / dur * W, 0, (g.s - pos) / dur * W, H); pos = Math.max(pos, g.e); }); if (pos < dur) ctx.fillRect(pos / dur * W, 0, (dur - pos) / dur * W, H);
+    const r = this.selRange(); if (r) { ctx.fillStyle = 'rgba(255,255,255,0.28)'; ctx.fillRect(r[0] / dur * W, 0, (r[1] - r[0]) / dur * W, H); ctx.fillStyle = txt; ctx.fillRect(r[0] / dur * W, 0, 2, H); ctx.fillRect(r[1] / dur * W - 2, 0, 2, H); }
+    ctx.fillStyle = txt; ctx.fillRect(this.audioEl.currentTime / dur * W, 0, 2, H);
+  }
+  /* ---------- 片段運算 ---------- */
+  segsKeep(a, b) { const out = []; this.c.segs.forEach((g) => { const s = Math.max(g.s, a), e = Math.min(g.e, b); if (e - s > 0.01) out.push({ s, e }); }); return out; }
+  segsCut(a, b) { const out = []; this.c.segs.forEach((g) => { if (b <= g.s || a >= g.e) { out.push(g); return; } if (a - g.s > 0.01) out.push({ s: g.s, e: a }); if (g.e - b > 0.01) out.push({ s: b, e: g.e }); }); return out; }
+  segsSplit(t) { const out = []; this.c.segs.forEach((g) => { if (t > g.s + 0.01 && t < g.e - 0.01) { out.push({ s: g.s, e: t }, { s: t, e: g.e }); } else out.push(g); }); return out; }
+  setSegs(list) { if (!list.length) { this.errEl.setText(_t("That would remove everything")); return; } this.c.segs = list; this.renderBody(); this.upd(); this.drawWave(); }
+  /* ---------- 分頁內容 ---------- */
+  renderBody() {
+    const host = this.bodyEl, c = this.c, S = (n, d) => new Setting(host).setName(n).setDesc(d || '');
+    host.empty();
+    const num = (name, desc, key, o) => S(name, desc).addText((t) => { t.setPlaceholder((o && o.ph) || '').setValue(String(c[key] === undefined ? '' : c[key])).onChange((v) => { c[key] = v === '' ? '' : Number(v); this.upd(); }); });
+    const tog = (name, desc, key, redraw) => S(name, desc).addToggle((t) => t.setValue(!!c[key]).onChange((v) => { c[key] = v; if (redraw) this.renderBody(); this.upd(); }));
+    const dd = (name, desc, key, opts, redraw, numeric) => S(name, desc).addDropdown((d) => { opts.forEach(([v, l]) => d.addOption(String(v), _t(l))); d.setValue(String(c[key])); d.onChange((v) => { c[key] = numeric ? Number(v) : v; if (redraw) this.renderBody(); this.upd(); }); });
+    const sl = (name, desc, key, mn, mx, st) => S(name, desc).addSlider((s) => s.setLimits(mn, mx, st).setValue(Number(c[key])).setDynamicTooltip().onChange((v) => { c[key] = v; this.upd(); }));
+    const btn = (name, desc, label, fn) => S(name, desc).addButton((b) => b.setButtonText(_t(label)).onClick(fn));
+    const sub = (t) => { const st = new Setting(host).setName(t).setHeading(); st.settingEl.addClass('ffm-subhead'); };
+    const pick = (cb) => { const files = this.app.vault.getFiles().filter((f) => AE_EXT.includes(f.extension.toLowerCase()) || ['webm', 'mp4', 'mkv', 'mov'].includes(f.extension.toLowerCase())); new VeFilePick(this.app, files, _t("Choose an audio file"), cb).open(); };
+    switch (this.tab) {
+      case 'cut': {
+        sub(_t("Selection"));
+        S(_t("Start"), _t("Drag on the waveform to select, or type a time (seconds or mm:ss)")).addText((t) => { this.selSTxt = t; t.setValue(c.selS).onChange((v) => { c.selS = v; this.drawWave(); }); });
+        S(_t("End"), '').addText((t) => { this.selETxt = t; t.setValue(c.selE).onChange((v) => { c.selE = v; this.drawWave(); }); })
+          .addButton((b) => b.setButtonText(_t("Set start from the player")).onClick(() => { c.selS = veFmtTime(this.audioEl.currentTime); this.syncSel(); this.drawWave(); }))
+          .addButton((b) => b.setButtonText(_t("Set end from the player")).onClick(() => { c.selE = veFmtTime(this.audioEl.currentTime); this.syncSel(); this.drawWave(); }));
+        const need = () => { const r = this.selRange(); if (!r) this.errEl.setText(_t("Select a range first (the end must be after the start)")); else this.errEl.setText(''); return r; };
+        S(_t("Edit"), _t("Everything works on the original timeline. The list below shows what will be kept, in order"))
+          .addButton((b) => b.setButtonText(_t("Keep only the selection")).onClick(() => { const r = need(); if (r) this.setSegs(this.segsKeep(r[0], r[1])); }))
+          .addButton((b) => b.setButtonText(_t("Delete the selection")).onClick(() => { const r = need(); if (r) this.setSegs(this.segsCut(r[0], r[1])); }))
+          .addButton((b) => b.setButtonText(_t("Split at the player")).onClick(() => this.setSegs(this.segsSplit(this.audioEl.currentTime))))
+          .addButton((b) => b.setButtonText(_t("Reset")).onClick(() => { this.sel = null; c.selS = ''; c.selE = ''; this.setSegs([{ s: 0, e: this.info.dur }]); }));
+        sub(_t("Segments to keep"));
+        const list = host.createDiv({ cls: 'ffm-ae-segs' });
+        (c.segs || []).forEach((g, i) => {
+          const row = list.createDiv({ cls: 'ffm-ae-seg' });
+          row.createSpan({ cls: 'ffm-ae-seg-n', text: String(i + 1) });
+          const a = row.createEl('input', { type: 'text', value: veFmtTime(g.s) }), b = row.createEl('input', { type: 'text', value: veFmtTime(g.e) });
+          const apply = () => { const s = veParseTime(a.value), e = veParseTime(b.value); if (s !== null && e !== null && !Number.isNaN(s) && !Number.isNaN(e) && e > s) { g.s = s; g.e = e; this.upd(); this.drawWave(); } };
+          a.onchange = apply; b.onchange = apply;
+          row.createSpan({ cls: 'ffm-ae-seg-len', text: veFmtTime(g.e - g.s) });
+          const mk = (txt, fn, dis) => { const x = row.createEl('button', { cls: 'ffm-x', text: txt }); x.disabled = !!dis; x.onclick = fn; };
+          mk('▶', () => { this.audioEl.currentTime = g.s; this.audioEl.play(); const stop = () => { if (this.audioEl.currentTime >= g.e) { this.audioEl.pause(); this.audioEl.removeEventListener('timeupdate', stop); } }; this.audioEl.addEventListener('timeupdate', stop); });
+          mk('↑', () => { [c.segs[i - 1], c.segs[i]] = [c.segs[i], c.segs[i - 1]]; this.renderBody(); this.upd(); }, i === 0);
+          mk('↓', () => { [c.segs[i + 1], c.segs[i]] = [c.segs[i], c.segs[i + 1]]; this.renderBody(); this.upd(); }, i === c.segs.length - 1);
+          mk('⧉', () => { c.segs.splice(i + 1, 0, { s: g.s, e: g.e }); this.renderBody(); this.upd(); });
+          mk('✕', () => { if (c.segs.length > 1) { c.segs.splice(i, 1); this.renderBody(); this.upd(); this.drawWave(); } }, c.segs.length <= 1);
+        });
+        tog(_t("Smooth the joins"), _t("A very short fade at each cut so there are no clicks"), 'smooth');
+        sub(_t("Trim the silence"));
+        tog(_t("Trim silence at the start"), '', 'trimSilStart'); tog(_t("Trim silence at the end"), '', 'trimSilEnd');
+        sl(_t("Silence threshold (dB)"), _t("Sound quieter than this counts as silence"), 'silDb', -80, -20, 1);
+        break;
+      }
+      case 'merge': {
+        sub(_t("Merge"));
+        const list = host.createDiv({ cls: 'ffm-ve-merge' });
+        const draw = () => {
+          list.empty(); list.createDiv({ cls: 'setting-item-description', text: '1. ' + this.file.name + '  ' + _t("(this audio, with the edits of the other tabs)") });
+          c.merge.forEach((pth, i) => {
+            const r = list.createDiv({ cls: 'ffm-ve-merge-row' }); r.createSpan({ text: (i + 2) + '. ' + pth });
+            const up = r.createEl('button', { cls: 'ffm-x', text: '↑' }); up.disabled = i === 0; up.onclick = () => { [c.merge[i - 1], c.merge[i]] = [c.merge[i], c.merge[i - 1]]; draw(); this.upd(); };
+            const dn = r.createEl('button', { cls: 'ffm-x', text: '↓' }); dn.disabled = i === c.merge.length - 1; dn.onclick = () => { [c.merge[i + 1], c.merge[i]] = [c.merge[i], c.merge[i + 1]]; draw(); this.upd(); };
+            const rm = r.createEl('button', { cls: 'ffm-x', text: '✕' }); rm.onclick = () => { c.merge.splice(i, 1); draw(); this.upd(); };
+          });
+        };
+        draw();
+        btn(_t("Audio files to append"), _t("They follow this audio in the listed order"), "Add audio…", () => pick((f) => { c.merge.push(f.path); draw(); this.upd(); }));
+        sl(_t("Crossfade (seconds)"), _t("0 = join them directly"), 'mergeFade', 0, 10, 0.5);
+        break;
+      }
+      case 'volume': {
+        sub(_t("Level"));
+        sl(_t("Volume (dB)"), _t("0 = unchanged. +6 is about twice as loud, -6 about half"), 'gain', -30, 30, 0.5);
+        sl(_t("Fade in (seconds)"), '', 'fadeIn', 0, 30, 0.5); sl(_t("Fade out (seconds)"), '', 'fadeOut', 0, 30, 0.5);
+        tog(_t("Normalize loudness"), _t("Brings the whole audio to a standard loudness"), 'norm', true);
+        if (c.norm) dd(_t("Target loudness"), '', 'lufs', [[-23, "−23 LUFS · broadcast"], [-16, "−16 LUFS · podcast"], [-14, "−14 LUFS · streaming"]], false, true);
+        tog(_t("Compressor"), _t("Evens out loud and quiet parts"), 'comp', true);
+        if (c.comp) { sl(_t("Threshold (dB)"), '', 'compTh', -50, 0, 1); sl(_t("Ratio"), '', 'compRatio', 1, 20, 0.5); }
+        tog(_t("Limiter"), _t("Stops peaks from clipping"), 'limit');
+        sub(_t("Volume automation"));
+        const autoEl = host.createDiv({ cls: 'ffm-ae-auto' });
+        const draw = () => {
+          autoEl.empty();
+          c.auto.forEach((pt, i) => {
+            const row = autoEl.createDiv({ cls: 'ffm-ae-seg' });
+            row.createSpan({ text: _t("at") });
+            const t = row.createEl('input', { type: 'text', value: veFmtTime(pt.t) }); t.onchange = () => { const v = veParseTime(t.value); if (v !== null && !Number.isNaN(v)) { pt.t = v; this.upd(); } };
+            row.createSpan({ text: _t("volume (dB)") });
+            const d = row.createEl('input', { type: 'number', value: String(pt.db) }); d.onchange = () => { pt.db = Number(d.value) || 0; this.upd(); };
+            const x = row.createEl('button', { cls: 'ffm-x', text: '✕' }); x.onclick = () => { c.auto.splice(i, 1); draw(); this.upd(); };
+          });
+        };
+        draw();
+        S(_t("Volume points"), _t("The volume moves smoothly from point to point, on the timeline of the finished audio"))
+          .addButton((b) => b.setButtonText(_t("Add a point at the player")).onClick(() => { c.auto.push({ t: Number(this.audioEl.currentTime.toFixed(2)), db: 0 }); c.auto.sort((a, b) => a.t - b.t); draw(); this.upd(); }))
+          .addButton((b) => b.setButtonText(_t("Fade out ends: -20 dB")).onClick(() => { const d = this.info.dur; c.auto = [{ t: Math.max(0, d - 3), db: 0 }, { t: d, db: -20 }]; draw(); this.upd(); }));
+        break;
+      }
+      case 'denoise': {
+        sub(_t("Quick settings"));
+        S(_t("Preset"), _t("Starting points. You can fine-tune everything below")).addDropdown((d) => {
+          d.addOption('', _t("Choose a preset…")); [['off', "No noise reduction"], ['light', "Light cleanup"], ['voice', "Voice cleanup"], ['wind', "Reduce wind"], ['hum50', "Remove 50 Hz hum"], ['hum60', "Remove 60 Hz hum"], ['strong', "Strong"]].forEach(([k, l]) => d.addOption(k, _t(l)));
+          d.onChange((v) => {
+            const P = { off: { hp: 0, lp: 0, hum: 0, nr: 0, gate: false }, light: { hp: 60, lp: 0, hum: 0, nr: 8, nf: -40, gate: false }, voice: { hp: 90, lp: 14000, hum: 0, nr: 14, nf: -35, gate: false }, wind: { hp: 200, lp: 0, hum: 0, nr: 6, nf: -40, gate: false }, hum50: { hp: 0, lp: 0, hum: 50, nr: 0, gate: false }, hum60: { hp: 0, lp: 0, hum: 60, nr: 0, gate: false }, strong: { hp: 120, lp: 12000, hum: 0, nr: 24, nf: -30, gate: true, gateDb: -45 } }[v];
+            if (P) { Object.assign(c, P); this.renderBody(); this.upd(); }
+          });
+        });
+        sub(_t("Background noise and hiss"));
+        sl(_t("Noise reduction (dB)"), _t("0 = off. Start around 10–15; very high values make voices sound watery"), 'nr', 0, 40, 1);
+        sl(_t("Noise floor (dB)"), _t("About how loud the background noise is. Quieter noise = lower value"), 'nf', -70, -20, 1);
+        tog(_t("Follow changing noise"), _t("Lets the noise estimate adapt over time. Try it if the noise changes; it can also weaken the effect"), 'nTrack');
+        sl(_t("Cut high frequencies above (Hz)"), _t("Reduces hiss. 0 = off"), 'lp', 0, 20000, 500);
+        sub(_t("Wind, rumble and electrical hum"));
+        sl(_t("Cut low frequencies below (Hz)"), _t("Reduces wind, rumble and handling noise. 0 = off; voices work well at 80–150"), 'hp', 0, 400, 10);
+        dd(_t("Electrical hum"), _t("Removes the hum and its overtones"), 'hum', [[0, "Off"], [50, "50 Hz (Europe, China)"], [60, "60 Hz (Taiwan, North America)"]], false, true);
+        sub(_t("Noise gate"));
+        tog(_t("Silence the quiet parts"), _t("Mutes sound below the threshold, e.g. between sentences"), 'gate', true);
+        if (c.gate) sl(_t("Threshold (dB)"), '', 'gateDb', -70, -20, 1);
+        break;
+      }
+      case 'tracks': {
+        sub(_t("Main audio"));
+        tog(_t("Mute the main audio"), '', 'mainMute'); sl(_t("Main audio volume (dB)"), _t("Used when other tracks are mixed in"), 'mainGain', -30, 20, 0.5);
+        sub(_t("Other tracks"));
+        const box = host.createDiv({ cls: 'ffm-ae-tracks' });
+        const nf = (row, label, obj, key, w) => { const l = row.createDiv({ cls: 'ffm-ae-f' }); l.createSpan({ text: label }); const i = l.createEl('input', { type: 'text', value: String(obj[key]) }); if (w) i.style.width = w; i.onchange = () => { const v = key === 'start' || key === 'end' ? i.value : Number(i.value) || 0; obj[key] = v; this.upd(); }; };
+        const ck = (row, label, obj, key) => { const l = row.createEl('label', { cls: 'ffm-ae-f' }); const i = l.createEl('input', { type: 'checkbox' }); i.checked = !!obj[key]; i.onchange = () => { obj[key] = i.checked; this.upd(); }; l.createSpan({ text: label }); };
+        const draw = () => {
+          box.empty();
+          if (!c.tracks.length) box.createDiv({ cls: 'setting-item-description', text: _t("No other tracks yet. Add a background music file or record a narration.") });
+          c.tracks.forEach((t, i) => {
+            const card = box.createDiv({ cls: 'ffm-ae-track' });
+            const h = card.createDiv({ cls: 'ffm-ae-track-h' }); h.createSpan({ text: (i + 2) + '. ' + t.path });
+            const rm = h.createEl('button', { cls: 'ffm-x', text: '✕' }); rm.onclick = () => { c.tracks.splice(i, 1); draw(); this.upd(); };
+            const r1 = card.createDiv({ cls: 'ffm-ae-row' });
+            nf(r1, _t("Starts at (s)"), t, 'offset', '64px'); nf(r1, _t("Volume (dB)"), t, 'gain', '64px'); nf(r1, _t("Fade in (s)"), t, 'fadeIn', '56px'); nf(r1, _t("Fade out (s)"), t, 'fadeOut', '56px');
+            const r2 = card.createDiv({ cls: 'ffm-ae-row' });
+            nf(r2, _t("Use from"), t, 'start', '64px'); nf(r2, _t("Use until"), t, 'end', '64px');
+            ck(r2, _t("Loop to the end"), t, 'loop'); ck(r2, _t("Lower it under the main audio"), t, 'duck'); ck(r2, _t("Mute"), t, 'mute');
+          });
+        };
+        draw();
+        S(_t("Add a track"), _t("Background music, effects or narration, laid over the main audio"))
+          .addButton((b) => b.setButtonText(_t("Add audio…")).onClick(() => pick((f) => { c.tracks.push(AE_NEW_TRACK(f.path)); draw(); this.upd(); })));
+        sub(_t("Record"));
+        S(_t("Record a narration"), _t("Records from the microphone and adds it as a track")).addToggle((t) => t.setValue(this.recPlay).onChange((v) => { this.recPlay = v; })).addButton((b) => { this.recBtn = b; b.setButtonText(this.rec ? _t("Stop recording") : _t("Start recording")).onClick(() => this.toggleRecord()); b.buttonEl.toggleClass('mod-warning', !!this.rec); });
+        host.createDiv({ cls: 'setting-item-description', text: _t("The switch plays the main audio while you record, so you can speak along with it. Wear headphones to avoid an echo.") });
+        break;
+      }
+      case 'format': {
+        sub(_t("Quick settings"));
+        S(_t("File size preset"), _t("Pick a goal and the values below are filled in for you")).addDropdown((d) => {
+          d.addOption('', _t("Choose a preset…"));
+          [['best', "Best quality · WAV 24-bit"], ['high', "High quality · MP3 256 kbps"], ['bal', "Balanced · MP3 128 kbps"], ['small', "Small · MP3 64 kbps mono"], ['voice', "Voice memo · Opus 32 kbps mono"]].forEach(([k, l]) => d.addOption(k, _t(l)));
+          d.onChange((v) => { const P = { best: { fmt: 'wav', bits: 24, sr: 'keep', ch: 'keep' }, high: { fmt: 'mp3', br: 256, sr: 'keep', ch: 'keep' }, bal: { fmt: 'mp3', br: 128, sr: 44100, ch: 'keep' }, small: { fmt: 'mp3', br: 64, sr: 22050, ch: 'mono' }, voice: { fmt: 'opus', br: 32, sr: 24000, ch: 'mono' } }[v]; if (P) { Object.assign(c, P); this.renderBody(); this.upd(); } });
+        });
+        sub(_t("Format"));
+        dd(_t("Convert to"), _t("The result is a new file; the original is kept"), 'fmt', AE_FORMATS, true);
+        dd(_t("Sample rate"), _t("Keep = same as the original"), 'sr', [['keep', "Keep"], [8000, '8000 Hz'], [16000, '16000 Hz'], [22050, '22050 Hz'], [32000, '32000 Hz'], [44100, '44100 Hz'], [48000, '48000 Hz'], [96000, '96000 Hz']]);
+        dd(_t("Channels"), '', 'ch', [['keep', "Keep"], ['mono', "Mono"], ['stereo', "Stereo"]]);
+        if (c.fmt === 'wav' || c.fmt === 'flac') dd(_t("Bit depth"), '', 'bits', [[16, '16-bit'], [24, '24-bit'], [32, c.fmt === 'wav' ? '32-bit float' : '32-bit (stored as 24-bit)']], false, true);
+        else dd(_t("Bitrate"), _t("Higher = better quality and bigger file"), 'br', [[32, '32 kbps'], [48, '48 kbps'], [64, '64 kbps'], [96, '96 kbps'], [128, '128 kbps'], [160, '160 kbps'], [192, '192 kbps'], [256, '256 kbps'], [320, '320 kbps']], false, true);
+        sub(_t("Save to"));
+        dd(_t("Location"), '', 'outDir', [['same', "Next to the original"], ['folder', "A folder in the vault"]], true);
+        if (c.outDir === 'folder') S(_t("Folder"), _t("Created if it does not exist")).addText((t) => t.setPlaceholder('Audio/edited').setValue(c.outFolder).onChange((v) => { c.outFolder = v; this.upd(); }));
+        S(_t("Name suffix"), _t("Added to the original name. Existing files are never overwritten")).addText((t) => t.setValue(c.suffix).onChange((v) => { c.suffix = v; this.upd(); }));
+        break;
+      }
+    }
+  }
+  /* ---------- 錄音 ---------- */
+  async toggleRecord() {
+    if (this.rec) { this.rec.mr.stop(); return; }
+    if (!navigator.mediaDevices || !window.MediaRecorder) { new Notice(_t("Recording is not available here")); return; }
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { new Notice(_t("Could not open the microphone: ") + e.message); return; }
+    const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined), chunks = [], offset = this.recPlay ? Number(this.audioEl.currentTime.toFixed(2)) : 0;
+    mr.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    mr.onstop = async () => {
+      clearInterval(this.rec && this.rec.tick); stream.getTracks().forEach((t) => t.stop()); this.audioEl.pause(); this.rec = null;
+      try { await this.saveRecording(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }), mr.mimeType || '', offset); } catch (e) { console.error(e); new Notice(_t("Could not save the recording: ") + e.message); }
+      if (this.tab === 'tracks') this.renderBody();
+    };
+    const t0 = Date.now();
+    this.rec = { mr, tick: setInterval(() => { if (this.recBtn) this.recBtn.setButtonText(_t("Stop recording") + ' ' + veFmtTime((Date.now() - t0) / 1000)); }, 500) };
+    mr.start(1000);
+    if (this.recPlay) { try { this.audioEl.play(); } catch (e) { /* ignore */ } }
+    if (this.tab === 'tracks') this.renderBody();
+  }
+  async saveRecording(blob, mime, offset) {
+    const ext = /mp4/.test(mime) ? 'm4a' : /ogg/.test(mime) ? 'ogg' : 'webm', v = this.app.vault;
+    const folder = this.file.parent && !this.file.parent.isRoot() ? this.file.parent.path : '';
+    const base = 'recording-' + obsidian.moment().format('YYYYMMDD-HHmmss'); let n = 0, path;
+    do { path = joinPath(folder, base + (n ? `-${n}` : '') + '.' + ext); n++; } while (v.getAbstractFileByPath(path));
+    const f = await v.createBinary(path, await blob.arrayBuffer());
+    const t = AE_NEW_TRACK(f.path); t.offset = offset; this.c.tracks.push(t);
+    new Notice(_t("Recording saved: {0}", f.path)); this.upd();
+  }
+  /* ---------- 摘要、組指令、執行 ---------- */
+  keyNow() { return JSON.stringify([this.file.path, Object.assign({}, this.c, { selS: '', selE: '' })]); }
+  summaryList() {
+    const c = this.c, o = [], i = this.info || {};
+    if (c.segs && (c.segs.length > 1 || (c.segs[0] && (c.segs[0].s > 0.01 || (i.dur && c.segs[0].e < i.dur - 0.05))))) o.push(_t("{0} segment(s), {1}", c.segs.length, veFmtTime(aeSegDur(c.segs, i.dur))));
+    if (c.trimSilStart || c.trimSilEnd) o.push(_t("Trim silence"));
+    if (c.merge.length) o.push(_t("Merge {0} file(s)", c.merge.length));
+    if (c.nr || c.hp || c.lp || c.hum || c.gate) o.push(_t("Noise reduction"));
+    if (c.gain) o.push(_t("Volume {0} dB", c.gain)); if (c.auto.length) o.push(_t("Automation")); if (c.norm) o.push(_t("Normalize")); if (c.comp) o.push(_t("Compressor")); if (c.limit) o.push(_t("Limiter"));
+    if (c.fadeIn || c.fadeOut) o.push(_t("Fade"));
+    if (c.tracks.length) o.push(_t("{0} extra track(s)", c.tracks.length));
+    return o;
+  }
+  refreshSummary() {
+    if (!this.sumEl) return;
+    const c = this.c, o = this.summaryList(), br = ['wav', 'flac'].includes(c.fmt) ? `${c.bits}-bit` : `${c.br} kbps`;
+    this.sumEl.setText((o.length ? o.join('  ·  ') : _t("No changes yet")) + `   →   ${c.fmt.toUpperCase()} · ${c.sr === 'keep' ? _t("same rate") : c.sr + ' Hz'} · ${br}`);
+    this.errEl.setText(''); this.updateGate();
+  }
+  async prepareIo(cfg, out, limit, from) {
+    const v = this.app.vault, ff = this.ff, io = { src: this.abs(this.file), out, extra: [], extraDur: [], tracks: [], limit, from, newAmix: this.plugin.ffmpegNewAmix() };
+    for (const p of cfg.merge) { const f = v.getAbstractFileByPath(p); if (f instanceof TFile) { const i = await aeProbe(ff, this.abs(f)); io.extra.push(this.abs(f)); io.extraDur.push(i.dur); } }
+    for (const t of cfg.tracks) { const f = v.getAbstractFileByPath(t.path); if (f instanceof TFile) { const i = await aeProbe(ff, this.abs(f)); io.tracks.push({ path: this.abs(f), dur: i.dur }); } else io.tracks.push(null); }
+    return io;
+  }
+  async buildAudio(cfg, out, limit, from) {
+    const io = await this.prepareIo(cfg, out, limit, from);
+    try { return aeBuild(cfg, this.info, io); } catch (e) { throw new Error(e.message === 'range' ? _t("A segment has an invalid start / end time") : e.message); }
+  }
+  async showCommand() {
+    try {
+      const out = this.outPath(this.c.fmt), b = await this.buildAudio(this.c, out), q = (s) => (/[\s"'()\[\];|&]/.test(s) ? '"' + s.replace(/"/g, '\\"') + '"' : s);
+      new CommandModal(this.app, [this.ff, ...b.args.filter((x) => !['-progress', 'pipe:1', '-nostats'].includes(x))].map(q).join(' ')).open();
+    } catch (e) { this.errEl.setText(e.message); }
+  }
+  async convertPreview() {
+    if (this.running || !this.info || !this.info.hasAudio) return;
+    this.errEl.setText(''); const key = this.keyNow(), cfg = Object.assign({}, this.c, { fmt: 'wav', bits: 16 });
+    const out = nodePath.join(os.tmpdir(), `ffm_ae_prev_${uid()}.wav`);
+    this.holder.cancelled = false; this.setRunning(true, _t("Making the preview…"));
+    try {
+      const b = await this.buildAudio(cfg, out, this.prevLen || 0, this.prevFrom || 0);
+      await veRun(this.ff, b.args, b.dur, (r) => { this.progBar.style.width = Math.round(r * 100) + '%'; this.progTxt.setText(Math.round(r * 100) + '%'); }, this.holder);
+      const buf = fs.readFileSync(out); if (this.prevUrl) URL.revokeObjectURL(this.prevUrl);
+      this.prevUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })); this.prevAudio.src = this.prevUrl; this.prevBox.show(); this.convKey = key;
+      try { this.prevAudio.play(); } catch (e) { /* ignore */ }
+    } catch (e) { if (e.message !== 'cancelled') { console.error(e); this.errEl.setText(e.message.length > 300 ? _t("Preview failed: ") + e.message : e.message); } }
+    finally { try { fs.unlinkSync(out); } catch (e) { /* ignore */ } this.setRunning(false); }
+  }
+  async exportMain() {
+    if (!this.info || !this.info.hasAudio || !this.fresh()) return;
+    try { const out = this.outPath(this.c.fmt), b = await this.buildAudio(this.c, out); await this.runJobs([Object.assign(b, { out })]); } catch (e) { this.errEl.setText(e.message); }
+  }
+  onClose() {
+    if (this.rec) { try { this.rec.mr.stop(); } catch (e) { /* ignore */ } }
+    if (this.running) { this.holder.cancelled = true; try { this.holder.proc && this.holder.proc.kill(); } catch (e) { /* ignore */ } }
+    if (this.prevUrl) URL.revokeObjectURL(this.prevUrl);
+    this.plugin.saveAeSettings(this.c); this.contentEl.empty();
+  }
+}
+Object.assign(FocusFileManagerPlugin.prototype, {
+  aeSaved() { const v = this.settings.audioEdit || {}, o = {}; ['fmt', 'sr', 'ch', 'bits', 'br', 'outDir', 'outFolder', 'suffix', 'smooth'].forEach((k) => { if (v[k] !== undefined) o[k] = v[k]; }); return o; },
+  saveAeSettings(c) { const v = (this.settings.audioEdit = this.settings.audioEdit || {}); ['fmt', 'sr', 'ch', 'bits', 'br', 'outDir', 'outFolder', 'suffix', 'smooth'].forEach((k) => { v[k] = c[k]; }); this.saveSoon(); },
+  // amix 的 normalize 參數要 ffmpeg 4.4 以上
+  ffmpegNewAmix() {
+    try {
+      const r = require('child_process').spawnSync(this.ffmpegPath(), ['-version'], { encoding: 'utf8', timeout: 6000, windowsHide: true }), m = /ffmpeg version n?(\d+)\.(\d+)/.exec(r.stdout || '');
+      if (!m) return true; const a = Number(m[1]), b = Number(m[2]); return a > 4 || (a === 4 && b >= 4);
+    } catch (e) { return true; }
+  },
+  openAudioEditor(items, done) {
+    const it = (items || []).find(aeIsAudio);
+    if (!it) { new Notice(_t("No audio selected")); return; }
+    if (!HAS_NODE || !Platform.isDesktop) { new Notice(_t("Audio editing is only available on desktop.")); return; }
+    new AudioEditorModal(this.app, this, it, done).open();
+  }
+});
+
 // 大型視窗改成可以移動的浮動視窗（不擋住背後的筆記）
 function makeFloating(m) {
   if (Platform.isMobile) return;
@@ -26979,7 +33660,7 @@ function makeFloating(m) {
   const up = (e) => { drag = false; try { if (handle.releasePointerCapture && e.pointerId !== undefined) handle.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ } };
   handle.addEventListener('pointerup', up); handle.addEventListener('pointercancel', up);
 }
-[BatchRenameModal, YamlEditModal, BatchCreateModal, CustomCopyModal, MoveByTagsModal, MoveByYamlModal, QuickMoveModal, DedupeTagsModal, VimHelpModal, ActivityLogModal, TabManagerModal, DupFinderModal, DupCompareModal, ChangeDiffModal, StyleModal, BatchAppendModal, ExportHtmlModal, ExportMdModal, MergeModal, SplitModal].forEach((C) => {
+[BatchRenameModal, SwapModal, VideoEditorModal, AudioEditorModal, QrModal, YamlEditModal, BatchCreateModal, CustomCopyModal, MoveByTagsModal, MoveByYamlModal, QuickMoveModal, DedupeTagsModal, VimHelpModal, ActivityLogModal, TabManagerModal, DupFinderModal, DupCompareModal, ChangeDiffModal, StyleModal, BatchAppendModal, ExportHtmlModal, ExportMdModal, MergeModal, SplitModal].forEach((C) => {
   const open = C.prototype.onOpen;
   C.prototype.onOpen = function () { makeFloating(this); return open.apply(this, arguments); };
 });
@@ -27058,7 +33739,7 @@ Object.assign(FocusFileManagerPlugin.prototype, {
     if (!parts.length) return false;
     const key = parts.pop();
     const want = { ctrl: parts.includes('ctrl') || parts.includes('control'), alt: parts.includes('alt') || parts.includes('option'), shift: parts.includes('shift'), meta: parts.includes('meta') || parts.includes('cmd') || parts.includes('command') };
-    if (parts.includes('mod')) { if (typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || '')) want.meta = true; else want.ctrl = true; }
+    if (parts.includes('mod')) { if (Platform.isMacOS) want.meta = true; else want.ctrl = true; }
     if (!!e.ctrlKey !== want.ctrl || !!e.altKey !== want.alt || !!e.shiftKey !== want.shift || !!e.metaKey !== want.meta) return false;
     const k = String(e.key || '').toLowerCase();
     return k === key || (key === 'space' && k === ' ') || (key === 'enter' && k === 'enter') || (key === 'esc' && k === 'escape') || (/^[0-9]$/.test(key) && (e.code === 'Digit' + key || e.code === 'Numpad' + key));
@@ -27359,7 +34040,7 @@ Object.assign(FocusFileManagerPlugin.prototype, {
     const par = leaf.parent;
     if (!par || !Array.isArray(par.children) || par.children.length < 2) return;
     const recent = ws.getMostRecentLeaf ? ws.getMostRecentLeaf() : null;
-    const wasActive = recent === leaf || ws.activeLeaf === leaf || this._leafMru[this._leafMru.length - 1] === leaf;
+    const wasActive = recent === leaf || (ws.getActiveViewOfType(ItemView) || {}).leaf === leaf || this._leafMru[this._leafMru.length - 1] === leaf;
     if (!wasActive) return;
     const children = [...par.children], mru = [...this._leafMru];
     setTimeout(() => {

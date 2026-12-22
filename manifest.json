@@ -1,7 +1,7 @@
 {
   "id": "focus-file-manager",
   "name": "Focus File Manager",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "minAppVersion": "1.4.0",
   "description": "File Management Area + Focus Area (Shortcuts), cross-library copy and paste, batch renaming, manual sorting, and opening tags.",
   "author": "yuri55448",
